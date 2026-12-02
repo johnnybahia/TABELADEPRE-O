@@ -2,8 +2,8 @@
 // TABELA DE PREÇOS MARFIM — Google Apps Script Backend
 // ============================================================
 
-const VERSAO = "1.2.0";
-const VERSAO_DATA = "25/11/2026";
+const VERSAO = "1.3.0";
+const VERSAO_DATA = "02/12/2026";
 const SHEET_ID = SpreadsheetApp.getActiveSpreadsheet().getId();
 const SUFIXO_CLIENTE = " CLIENTE";
 const ABA_VENDEDORES = "VENDEDORES";

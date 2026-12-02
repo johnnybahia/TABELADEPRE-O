@@ -34,7 +34,7 @@ try { vm.runInContext(code, sandbox, { timeout: 5000 }); }
 catch (e) { console.error("Erro ao avaliar script:", e.message); process.exit(1); }
 
 const F = sandbox; // funções ficam no escopo global do sandbox
-["confValidar","confDakotaLerFixo","confDakotaLerHtm","confParseItemBlocoDakotaFixo","confParseItemBlocoDakotaHtm","confDakotaEhFixo","confDakotaEhHtm","confArredCentPadrao","confAnigerEhEdi","confAnigerLerEdi","confParseItemBlocoAnigerEdi","confAliasSugerido","confIsAnigerPdf","confParseCampos","confExtrairBlocosAnigerPdf","confParseItemBlocoAnigerPdf","confIsBeiraRio","confExtrairBlocosBeiraRio","confParseItemBlocoBeiraRio","confIsBibi","confExtrairBlocosBibi","confParseItemBlocoBibi","confBibiModalidade","confBibiModalUf","confAliasCasaBloco","confBibiEhAncora","confTextoAposMm"].forEach(fn=>{
+["confValidar","confDakotaLerFixo","confDakotaLerHtm","confParseItemBlocoDakotaFixo","confParseItemBlocoDakotaHtm","confDakotaEhFixo","confDakotaEhHtm","confArredCentPadrao","confAnigerEhEdi","confAnigerLerEdi","confParseItemBlocoAnigerEdi","confAliasSugerido","confIsAnigerPdf","confParseCampos","confExtrairBlocosAnigerPdf","confParseItemBlocoAnigerPdf","confIsBeiraRio","confExtrairBlocosBeiraRio","confParseItemBlocoBeiraRio","confIsBibi","confExtrairBlocosBibi","confParseItemBlocoBibi","confBibiModalidade","confBibiModalUf","confAliasCasaBloco","confBibiEhAncora","confTextoAposMm","confLarguraLinha","confFamiliasCitadas","confCombinarRefs","confExtrairBlocos","confIsDilly","confExtrairBlocosDilly","confParseItemBlocoDilly","confRenderResultados"].forEach(fn=>{
   if(typeof F[fn]!=="function"){console.error("Função ausente no sandbox:",fn);process.exit(1);}
 });
 
@@ -545,4 +545,101 @@ let bibiOk=false;
   console.log(bibiOk?"✅ BIBI OK":"❌ BIBI com problemas");
 })();
 
-process.exit(ok&&ensinarOk&&anigerOk&&anigerPdfOk&&regrasOk&&beiraRioOk&&bibiOk?0:1);
+// ===== DASS + DILLY (PDF): item com mais de uma referencia e largura na descricao =====
+// Linhas ja extraidas com o mesmo algoritmo de confExtrairLinhas (pdfjs-dist
+// 3.11.174): amostras/dass_pdf_linhas.json (OC 16200530) e
+// amostras/dilly_pdf_linhas.json (OCs 392730, 473864, 477450, 482415), contra as
+// tabelas REAIS (DASS: snapshot de 12/2026).
+// Achado real DASS (12/2026): "ATACADOR M21020 MR 110.002 6MM ... C/ M21020" — o
+// cliente mistura a M21020 com a MR110.002 (versao reciclada dela). Antes so a
+// "M21020 6mm" era conferida (codigo mais longo vencia) e, na MR110.002, o preco de
+// 8mm entrava como opcao (a largura dessas linhas esta so na Descricao). Agora o
+// item e conferido contra as duas referencias, so na largura do pedido.
+let dassOk=false;
+(function(){
+  const fxD=path.join(DIR,"dass_pdf_linhas.json"),fxDi=path.join(DIR,"dilly_pdf_linhas.json");
+  const csvD=path.join(ROOT,"tabela de preços - DASS CLIENTE.csv"),csvDi=path.join(ROOT,"tabela de preços - DILLY CLIENTE (1).csv");
+  if(![fxD,fxDi,csvD,csvDi].every(f=>fs.existsSync(f))){console.log("\n[DASS/DILLY] fixture/tabela ausente — pulado");dassOk=true;return;}
+  const pBRcel=v=>pBR(String(v==null?"":v).replace(/R\$/gi,"").trim());
+  // datas como o getReferencias devolve (dd/MM/yyyy): a planilha tem "1/11/2022" e
+  // "01/09/2026 21:00:00" (gravada com o erro de fuso ate a 1.1.1)
+  const dia=s=>{const m=String(s||"").match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);return m?m[1].padStart(2,"0")+"/"+m[2].padStart(2,"0")+"/"+m[3]:"";};
+  const lerRefs=p=>parseCSV(fs.readFileSync(p,"utf8")).slice(1).filter(r=>r[0]&&r[0].trim()).map((r,i)=>({
+    linha:i+2,ref:(r[0]||"").trim(),descricao:(r[1]||"").trim(),preco:pBRcel(r[2]),
+    dataInicio:dia(r[3]),dataFim:dia(r[4])||"Sem vencimento",obs:(r[5]||"").trim(),
+    unidade:(r[6]||"metros").trim(),medidaBase:pBRcel(r[7]),medidaBaseLabel:(r[7]||"").trim(),
+    precoRS:pBRcel(r[8]),precoBA:pBRcel(r[9]),precoCE:pBRcel(r[10]),precoMG:pBRcel(r[11]),precoAtivo:pBRcel(r[13])>0,aliasesConf:""
+  }));
+  const refsDass=lerRefs(csvD),refsDilly=lerRefs(csvDi);
+  const problemas=[];let nVerif=0;
+  const eq=(nome,obtido,esperado)=>{nVerif++;if(JSON.stringify(obtido)!==JSON.stringify(esperado))problemas.push(nome+": "+JSON.stringify(obtido)+" != "+JSON.stringify(esperado));};
+  const cent=v=>v==null?null:Math.round(v*100+1e-9);
+  const txt=s=>String(s||"").replace(/ /g," ");
+  // 1) amostras reais: cabecalho + status (nada muda com as regras novas)
+  const dass=JSON.parse(fs.readFileSync(fxD,"utf8"));
+  const l16=dass["16200530.pdf"],c16=F.confParseCampos(l16);
+  eq("16200530 cabecalho",[c16.ordem,c16.emissao,c16.uf,c16.prazoPagamento,c16.marca],["16200530","23/09/2026","BA","90","ASICS"]);
+  eq("16200530 status",F.confValidar(F.confExtrairBlocos(l16),refsDass,c16.uf,c16.emissao,null).map(r=>r.status),["OK","OK","OK","OK"]);
+  const dilly=JSON.parse(fs.readFileSync(fxDi,"utf8"));const stDilly={};
+  for(const [k,l] of Object.entries(dilly)){
+    if(!F.confIsDilly(l)){problemas.push(k+": DILLY nao detectada");continue;}
+    const c=F.confParseCampos(l);
+    F.confValidar(F.confExtrairBlocosDilly(l),refsDilly,c.uf,c.emissao,F.confParseItemBlocoDilly).forEach(r=>{stDilly[r.status]=(stDilly[r.status]||0)+1;});
+  }
+  eq("DILLY 4 OCs: status",stDilly,{OK:11});
+  // 2) item do print (OC DASS, Seq 44): M21020 e MR110.002 no mesmo item, 140cm, coluna BA
+  const item=(desc,preco)=>["44 1363644 ATACADOR "+desc+" PAR PAR 54074200","18/01/2027 "+preco+" 0,00 "+preco+" ITA0360889-A 16436154","FIO PET",
+    "Quantidade: | 140CM/53 | Vlr.desc: 0,0000 Vlr.desp: 0,0000 Qtde total: 53,0000 Vlr. total: "+(53*parseFloat(preco.replace(",","."))).toFixed(4).replace(".",",")].join("\n");
+  const MIX6="M21020 MR 110.002 6MM EARTH STRATA 5975 100%PET C/ M21020 MR";
+  const conf=(bloco,refs,uf)=>F.confValidar([bloco],refs||refsDass,uf||"BA","25/11/2026",null)[0];
+  let r=conf(item(MIX6,"1,3000"));
+  eq("print: status",r.status,"DIVERGENTE");
+  eq("print: referencias citadas",[r.refNome,r.multiRef,r.refsCitadas],["M21020 6mm / MR110.002",true,["M21020 6mm","MR110.002"]]);
+  eq("print: esperado de cada uma (0,92 e 1,36)",(r.esperadoLista||[]).map(cent),[92,136]);
+  eq("print: opcoes so na largura do pedido (sem o 8mm da MR110.002)",(r.opcoes||[]).map(o=>[o.ref,o.descricao,cent(o.esperado)]),[["M21020 6mm","(cad.tear reflexx/Polimp)",92],["MR110.002","(cad.tear tub.recicl.6mm M21020)",136]]);
+  eq("print: motivo",txt(r.motivo).indexOf("Pedido: R$ 1,30 · Tabela vigente: M21020 6mm R$ 0,92 · MR110.002 R$ 1,36.")>=0,true);
+  r=conf(item(MIX6,"1,3600"));
+  eq("print a 1,36: confere com a MR110.002",[r.status,r.refNome,r.descricao,cent(r.esperado),r.multiRef],["OK","MR110.002","(cad.tear tub.recicl.6mm M21020)",136,true]);
+  eq("print a 1,36: cita a outra",/Tambem citada: M21020 6mm R\$ 0,92\./.test(txt(r.motivo)),true);
+  r=conf(item(MIX6,"0,9200"));
+  eq("print a 0,92: confere com a M21020 6mm",[r.status,r.refNome,cent(r.esperado)],["OK","M21020 6mm",92]);
+  r=conf(item("M21020 MR 110.002 8MM EARTH STRATA C/ M21020 MR","1,3000"));
+  eq("8MM: as duas na largura 8mm (M21020 1,04 · MR110.002 8MM 1,39)",[r.status,r.refNome,(r.esperadoLista||[]).map(cent)],["DIVERGENTE","M21020 / MR110.002 8MM",[104,139]]);
+  // pedido sem largura: nada e filtrado — as variantes de largura das duas entram
+  r=conf(item("M21020 MR 110.002 EARTH STRATA","1,3000"));
+  eq("sem largura: 4 opcoes, nenhuma confere",[r.status,(r.opcoes||[]).length,(r.esperadoLista||[]).length],["DIVERGENTE",4,4]);
+  // 3) largura na descricao (uma referencia so)
+  r=conf(item("MR 110.002 6MM EARTH STRATA","1,3000"));
+  eq("MR110.002 6MM: so a linha de 6mm (antes: opcao de 8mm, CONFIRME O ITEM)",[r.status,r.descricao,cent(r.esperado),!!r.opcoes],["DIVERGENTE","(cad.tear tub.recicl.6mm M21020)",136,false]);
+  r=conf(item("M21020 8MM EARTH STRATA","1,3000"));
+  eq("M21020 8MM: so a linha de 8mm (antes: opcao 6mm New Balance)",[r.status,r.refNome,r.descricao,cent(r.esperado),!!r.opcoes],["DIVERGENTE","M21020","(cad.tear fio Relfexx 8mm)",104,false]);
+  [[{ref:"M21020 6mm",descricao:"(cad.tear reflexx/Polimp)"},6],
+   [{ref:"MR110.002",descricao:"(cad.tear tub.recicl.6mm M21020)"},6],
+   [{ref:"M21020",descricao:"(cad.tear fio reflexx 6mm New Balance)"},6],
+   [{ref:"M22042 6MM",descricao:"(cad.tear pol. 6mm c/um fio refletivo 1mm)"},6],
+   [{ref:"M4175",descricao:"(cad.tear pol.c/ 2 fios refletivo 1mm)"},0],
+   [{ref:"M31134",descricao:"(cad.tear 93fios pol. c/borda3mm e centro 6mm)"},0],
+   [{ref:"M21048(elást.red.2,5mm tranç.16f.)",descricao:""},0],
+   [{ref:"M4140",descricao:"(fita pol.tear 12mm)",unidade:"METRO",medidaBaseLabel:"12mm"},0]]
+    .forEach(([row,esp])=>eq("confLarguraLinha "+row.ref+" "+row.descricao,F.confLarguraLinha(Object.assign({unidade:"PAR",medidaBaseLabel:"100cm"},row)),esp));
+  // 4) referencia sem preco na coluna
+  r=conf(item(MIX6,"1,3000"),null,"MG");
+  eq("nenhuma com preco MG: status da 1a + Comunicar a direcao",[r.status,r.multiRef,r.faltaCadastro],["SEM_PRECO",true,true]);
+  const semBaMr=refsDass.map(x=>/^MR110\.002/.test(x.ref)?Object.assign({},x,{precoBA:0}):x);
+  r=conf(item(MIX6,"1,3000"),semBaMr);
+  eq("so a M21020 com preco BA: divergente, MR110.002 listada sem preco",[r.status,(r.esperadoLista||[]).map(cent),r.faltaCadastro,/MR110\.002 sem preco BA/.test(txt(r.motivo))],["DIVERGENTE",[92],true,true]);
+  // 5) codigo que e so pedaco de outro maior no mesmo trecho nao conta como 2a referencia
+  const mf=(ref,preco)=>({linha:2,ref:ref,descricao:"",preco:0,dataInicio:"01/01/2024",dataFim:"Sem vencimento",obs:"",unidade:"METRO",medidaBase:15,medidaBaseLabel:"15mm",precoRS:preco,precoBA:preco,precoCE:preco,precoMG:0,aliasesConf:""});
+  r=F.confValidar(["10 1234567 FITA MFGP/T2 15MM PRETO 58063200\n01/01/2027 0,5000 0,00 0,5000 ITA0000001-A 1\nQuantidade: | 100,00 M | Vlr.desc: 0,0000 Vlr.desp: 0,0000 Qtde total: 100,0000 Vlr. total: 50,0000"],
+    [mf("MFGP",0.4),mf("MFGP/T2",0.5)],"BA","25/11/2026",null)[0];
+  eq("MFGP dentro de MFGP/T2: uma referencia so",[r.status,r.refNome,!!r.multiRef],["OK","MFGP/T2",false]);
+  // 6) card: esperado de cada uma, selo e referencia em cada linha da lista
+  const html=F.confRenderResultados({id:1,campos:{},prazoCadastradoTodos:[],resultados:[conf(item(MIX6,"1,3000"))]});
+  eq("card: esperado das duas",/Esperado: <strong[^>]*>R\$\s0,92 ou R\$\s1,36<\/strong>/.test(html),true);
+  eq("card: selo e lista",[/2 referencias no pedido/.test(html),/<strong>MR110\.002<\/strong>: R\$\s1,36/.test(html)],[true,true]);
+  console.log("\n[DASS/DILLY multi-referencia + largura] "+(problemas.length?"❌ "+problemas.length+" falha(s)":"✅ "+nVerif+" verificacoes OK"));
+  problemas.slice(0,12).forEach(p=>console.log("   !",p));
+  dassOk=problemas.length===0;
+})();
+
+process.exit(ok&&ensinarOk&&anigerOk&&anigerPdfOk&&regrasOk&&beiraRioOk&&bibiOk&&dassOk?0:1);

@@ -866,6 +866,81 @@ function confTextoAposMm(ref){
   var m=confBaseRef(ref).match(/\d+(?:[.,]\d+)?\s*MM\s+(.+)$/i);
   return m?m[1].trim():"";
 }
+// Linha da tabela vendida por tamanho (pares/pecas: MedidaBase em cm, preco
+// proporcional)? false = metros/kg (preco direto). O rotulo da MedidaBase
+// ("100 CM", "10mm") tem prioridade sobre a coluna Unidade (cadastros legados).
+function confLinhaUsaCm(r){
+  var bl=String(r.medidaBaseLabel||"");
+  return /CM/i.test(bl)?true:/MM/i.test(bl)?false:!unidadeDireta(r.unidade||"metros");
+}
+// Largura (mm) escrita num texto do cadastro: o UNICO "<n>mm" inteiro. Calibrado
+// com as 7 tabelas reais:
+// - componente refletivo nao e a largura do item ("c/refletivo 3mm", "reflet.6mm",
+//   "refle.1mm"); ja "Reflexx 6mm" (marca do fio) e — em todas as tabelas coincide
+//   com a espessura da referencia ("M21020 6MM (cad.tear Reflexx 6mm ...)");
+// - decimal ("0,5mm", "2,5mm") nao e largura de cadarco;
+// - dois valores diferentes ("borda 3mm e centro 6mm") = indefinida.
+// Retorna 0 quando nao ha largura (ou ela e indefinida).
+function confLarguraTexto(txt){
+  var s=String(txt||""),vals={},qtd=0,re=/(\d+(?:[.,]\d+)?)\s*mm(?![a-z0-9])/gi,m;
+  while((m=re.exec(s))){
+    if(/refl(?!exx)/i.test(s.slice(Math.max(0,m.index-20),m.index)))continue;
+    var n=parseFloat(m[1].replace(",","."));
+    if(!(n>0)||n%1!==0||vals[n])continue;
+    vals[n]=1;qtd++;
+  }
+  return qtd===1?+Object.keys(vals)[0]:0;
+}
+// Largura (mm) de uma linha de pares/pecas: o sufixo da Referencia ("M21020 6mm")
+// ou, sem ele, a da Descricao (e do trecho entre parenteses da Referencia) —
+// achado real DASS (12/2026): as linhas da MR110.002 so tem a largura na descricao
+// ("(cad.tear tub.recicl.6mm M21020)" x "(cad.tear tub.rec.8mm M21020)"). Em
+// metros/kg devolve 0: ali a MedidaBase ja e a largura (confEscolherVigencia).
+function confLarguraLinha(r){
+  if(!confLinhaUsaCm(r))return 0;
+  var v=extrairVarianteMm(confBaseRef(r.ref));
+  if(v)return parseFloat(v.mm.replace(",","."))||0;
+  var p=String(r.ref||"").match(/\(([^)]*)\)/);
+  return confLarguraTexto(String(r.descricao||"")+" "+(p?p[1]:""));
+}
+// Larguras ("<n>MM") citadas no item do pedido, como mapa {6:1, 8:1}.
+function confLargurasPedido(bloco){
+  var set={},re=/(\d+(?:[.,]\d+)?)\s*MM(?![A-Z0-9])/gi,m,s=String(bloco||"");
+  while((m=re.exec(s))){var n=parseFloat(m[1].replace(",","."));if(n>0)set[n]=1;}
+  return set;
+}
+// Trechos [inicio,fim) do texto casados por uma regex de referencia.
+function confTrechos(rx,txt){
+  var g=new RegExp(rx.source,"gi"),out=[],m;
+  while((m=g.exec(txt))){out.push([m.index,m.index+m[0].length]);if(!m[0].length)g.lastIndex++;}
+  return out;
+}
+// Referencias DIFERENTES citadas no mesmo item do pedido — achado real DASS
+// (12/2026): "ATACADOR M21020 MR 110.002 6MM ... C/ M21020" (o cliente mistura a
+// M21020 com a MR110.002, versao reciclada dela). Recebe as candidatas que casaram
+// (hits, ja na ordem de preferencia de confValidar) e as agrupa por familia
+// (codigo-base: "M21020 6mm" e "M21020" sao a mesma; apelido conta como a
+// referencia dele). Codigo que so aparece DENTRO do trecho de outro codigo maior
+// nao e citacao propria (ex.: "MFGP" dentro de "MFGP/T2"). Retorna as familias
+// citadas, na ordem em que aparecem no pedido, cada uma com suas candidatas (a 1a
+// e a preferida).
+function confFamiliasCitadas(hits,bloco){
+  var porFam={},lista=[];
+  hits.forEach(function(c){
+    var f=porFam[c.familia];
+    if(!f){f=porFam[c.familia]={hits:[],trechos:[]};lista.push(f);}
+    f.hits.push(c);
+    f.trechos=f.trechos.concat(confTrechos(c.rxBase||c.rx,bloco));
+  });
+  var dentroDeOutro=function(f,a){
+    return lista.some(function(o){
+      return o!==f&&o.trechos.some(function(b){return b[0]<a[1]&&a[0]<b[1]&&(b[1]-b[0])>(a[1]-a[0]);});
+    });
+  };
+  var inicio=function(f){return Math.min.apply(null,f.trechos.map(function(t){return t[0];}));};
+  return lista.filter(function(f){return f.trechos.some(function(a){return !dentroDeOutro(f,a);});})
+    .sort(function(a,b){return inicio(a)-inicio(b);});
+}
 // Extrai a largura em MM mencionada na Descricao/Observacoes de um item de
 // pares/pecas, para corrigir cadastros onde o usuario esqueceu a largura na
 // referencia (ela vira sufixo: "M21020" + desc "...6mm..." → "M21020 6MM").
@@ -1732,7 +1807,9 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
     var rxBase=null,rxMm=null,codigoBase=null,medidaMm=null;
     var variante=extrairVarianteMm(base);
     if(variante){rxBase=confRefRegex(variante.codigoBase,true);rxMm=confRefRegex(variante.mm);codigoBase=variante.codigoBase;medidaMm=variante.mm;}
-    if(!mapa[k])mapa[k]={nome:r.ref,norm:n,goma:goma,rx:confRefRegex(base,true),rxBase:rxBase,rxMm:rxMm,codigoBase:codigoBase,medidaMm:medidaMm,baseNorm:variante?normTxt(variante.codigoBase):n,rows:[]};
+    // familia: codigo-base, comum as variantes de espessura/goma e aos apelidos
+    // (ver confFamiliasCitadas)
+    if(!mapa[k])mapa[k]={nome:r.ref,norm:n,goma:goma,rx:confRefRegex(base,true),rxBase:rxBase,rxMm:rxMm,codigoBase:codigoBase,medidaMm:medidaMm,baseNorm:variante?normTxt(variante.codigoBase):n,familia:variante?normTxt(variante.codigoBase):n,rows:[]};
     mapa[k].rows.push(r);
   });
   // Apelidos ensinados (AC1) sao anexados pelo backend so as linhas cuja
@@ -1771,7 +1848,7 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
       // viaAlias/alias/origemAlias: casou por apelido, nao pelo codigo/descricao
       // cadastrados — usado abaixo para avisar no card que a identificacao nao
       // veio direto da referencia (o pedido do cliente usa outro texto).
-      if(!mapa[ak])mapa[ak]={nome:entry.nome,norm:an,goma:entry.goma,rx:confRefRegex(t.alias),rows:entry.rows,viaAlias:true,alias:t.alias,origemAlias:t.origem};
+      if(!mapa[ak])mapa[ak]={nome:entry.nome,norm:an,goma:entry.goma,rx:confRefRegex(t.alias),rows:entry.rows,familia:entry.familia,viaAlias:true,alias:t.alias,origemAlias:t.origem};
     });
     // Variante de espessura ("MR130.010 6MM"): herda os apelidos ensinados nas
     // irmas do mesmo codigo-base, exigindo tambem a espessura no bloco (rxMm) —
@@ -1785,78 +1862,21 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
         var ak=an+"|"+mmNorm+"|"+(entry.goma?1:0);
         if(!mapa[ak]){
           var rxA=confRefRegex(alias);
-          mapa[ak]={nome:entry.nome,norm:an+mmNorm,goma:entry.goma,rx:rxA,rxBase:rxA,rxMm:entry.rxMm,rows:entry.rows,viaAlias:true,alias:alias,origemAlias:"ensinado"};
+          mapa[ak]={nome:entry.nome,norm:an+mmNorm,goma:entry.goma,rx:rxA,rxBase:rxA,rxMm:entry.rxMm,rows:entry.rows,familia:entry.familia,viaAlias:true,alias:alias,origemAlias:"ensinado"};
         }
       });
     }
   });
   var cands=Object.keys(mapa).map(function(k){return mapa[k];});
   var emissao=dataBR(emissaoStr);
-  var out=[];
-  blocos.forEach(function(bloco){
-    var item=parseFn(bloco);
-    if(!item)return;
-    var blocoGoma=confTemGoma(bloco);
-    var medidaPdf=item.cm||item.mm||0;
-    // candidatas que casam no bloco; vence, em ordem: (1) a variante cuja
-    // MedidaBase cadastrada bate com a medida do pedido -- sem isso, uma
-    // variante que embute a espessura no proprio texto do codigo (ex:
-    // "MFGP 15MM S/GOMA") vencia por codigo mais longo sobre a variante
-    // correta que so declara a espessura na coluna MedidaBase (ex: "MFGP
-    // C/Goma" com MedidaBase=15mm), mesmo com o atributo goma errado; (2) em
-    // empate, a variante cujo atributo goma coincide com o pedido; (3) por
-    // fim, o codigo mais longo (mais especifico). Quando a referencia tem MM
-    // no codigo, testa codigo-base e MM de forma independente (cada um pode
-    // estar em qualquer posicao no bloco).
-    var hits=cands.filter(function(c){
-      if(!c.rx)return false;
-      if(c.rxMm)return !!(c.rxBase&&c.rxBase.test(bloco)&&c.rxMm.test(bloco));
-      return c.rx.test(bloco);
-    });
-    var medidaBate=function(c){
-      return medidaPdf>0&&c.rows.some(function(r){return Math.abs((r.medidaBase||0)-medidaPdf)<0.01;});
-    };
-    hits.sort(function(a,b){
-      var ma=medidaBate(a)?1:0,mb=medidaBate(b)?1:0;
-      if(mb!==ma)return mb-ma;
-      var ga=(a.goma===blocoGoma)?1:0,gb=(b.goma===blocoGoma)?1:0;
-      if(gb!==ga)return gb-ga;
-      return b.norm.length-a.norm.length;
-    });
-    var hit=hits[0]||null;
-    var res={seq:item.seq,bloco:bloco,precoPdf:item.preco,qtd:item.qtd,medida:0,medidaLabel:"",refNome:hit?hit.nome:"",descricao:"",unidade:"",vigencia:"",esperado:null,status:"",motivo:""};
-    if(!hit){
-      // Item que o admin marcou como fora da tabela deste cliente (salvarIgnoradoConf):
-      // deixa de sinalizar — status neutro IGNORADO.
-      var nbIgn=normTxt(bloco);
-      if(ignorados.length&&ignorados.some(function(ig){return nbIgn.indexOf(ig)>=0;})){
-        res.status="IGNORADO";
-        res.motivo="Item marcado como fora da tabela de preco deste cliente.";
-        out.push(res);return;
-      }
-      res.status="NAO_CADASTRADO";
-      // Distingue dois casos para deixar claro no card POR QUE nao casou:
-      // (1) a referencia-BASE existe na tabela, mas a variante de medida (mm) do
-      //     pedido nao esta cadastrada (ex.: PDF "M12021 8MM" e a tabela so tem
-      //     "M12021 6MM") — o codigo casa, a medida nao;
-      // (2) nenhum codigo compativel existe na tabela (referencia inexistente).
-      var quase=cands.filter(function(c){return c.rxBase&&c.codigoBase&&c.rxBase.test(bloco);});
-      if(quase.length){
-        var cods={},meds={};
-        quase.forEach(function(c){cods[c.codigoBase.toUpperCase()]=c.codigoBase;if(c.medidaMm)meds[c.medidaMm]=1;});
-        var listaCod=Object.keys(cods).map(function(kk){return cods[kk];});
-        var listaMed=Object.keys(meds);
-        var mmPedido=confMedidaPdf(bloco,quase[0].rxBase);
-        res.refNome=listaCod.join(" / ");
-        res.motivo="A referencia base "+listaCod.join(" / ")+" existe na tabela"
-          +(listaMed.length?", mas cadastrada apenas na(s) medida(s) "+listaMed.join(", "):"")
-          +". "+(mmPedido?("O pedido pede "+mmPedido+", que nao esta cadastrada para esta referencia."):"A medida do pedido nao casou com nenhuma variante cadastrada (confira o trecho do PDF abaixo).")
-          +" Verifique se falta cadastrar essa variante; se realmente nao existir, comunique a direcao.";
-      }else{
-        res.motivo="Referencia nao localizada na tabela de preco deste cliente — nenhum codigo compativel foi encontrado. Verifique o cadastro; nao existindo o item, comunique a direcao.";
-      }
-      out.push(res);return;
-    }
+  // Confere o item do pedido contra UMA referencia casada (hit): unidade, largura,
+  // vigencia, coluna de preco e proporcional. Chamada uma vez por item — ou uma
+  // vez por referencia, quando o item cita mais de uma (confFamiliasCitadas).
+  // avisos: os alertas complementares do motivo (goma, apelido, vigencia,
+  // variante), separados para confCombinarRefs repassar por referencia.
+  var avaliar=function(hit,item,bloco,blocoGoma){
+    var res={seq:item.seq,bloco:bloco,precoPdf:item.preco,qtd:item.qtd,medida:0,medidaLabel:"",refNome:hit.nome,descricao:"",unidade:"",vigencia:"",esperado:null,status:"",motivo:"",avisos:[]};
+    var avisar=function(txt){res.motivo=(res.motivo?res.motivo+" ":"")+txt;res.avisos.push(txt);};
     var medidaPdf=item.cm||item.mm||0;
     // Quando o pedido informa a unidade (PR/MT — formatos Dakota), prefere as
     // linhas do MESMO tipo (PR→PAR/cm · MT→METRO/direto). Sem isso, um codigo com
@@ -1867,6 +1887,17 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
       var querCm=(item.unit==="PR");
       var fTipo=hit.rows.filter(function(r){var bl=String(r.medidaBaseLabel||"");var rc=/CM/i.test(bl)?true:/MM/i.test(bl)?false:!unidadeDireta(r.unidade||"metros");return rc===querCm;});
       if(fTipo.length)rowsTipo=fTipo;
+    }
+    // Largura (pares/pecas): linhas da mesma referencia que so diferem pela largura
+    // escrita na Descricao (DASS/RAMARIM/ANIGER: MR110.002 e M21020 "(...6mm...)" x
+    // "(...8mm...)") — pedido "6MM" fica so com as de 6mm; sem isso, o preco de 8mm
+    // entrava como opcao. Sem linha da largura do pedido (ou pedido sem largura),
+    // nada muda. Linhas de metros ficam: a MedidaBase delas ja e a largura.
+    var largPed=confLargurasPedido(bloco);
+    var rowsCm=rowsTipo.filter(confLinhaUsaCm);
+    var mesmaLarg=rowsCm.filter(function(r){var w=confLarguraLinha(r);return w>0&&!!largPed[w];});
+    if(mesmaLarg.length&&mesmaLarg.length<rowsCm.length){
+      rowsTipo=rowsTipo.filter(function(r){return mesmaLarg.indexOf(r)>=0||!confLinhaUsaCm(r);});
     }
     var esc=confEscolherVigencia(rowsTipo,emissao,medidaPdf);
     var row=esc.row;
@@ -1920,7 +1951,7 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
         res.medidaLabel=medPede;
         res.motivo="A tabela nao tem preco "+rotuloUf+" para "+refPede+(medPede?" "+medPede:"")+" (vigencia "+res.vigencia+"). O pedido pede "+res.precoPdf.toLocaleString("pt-BR",{style:"currency",currency:"BRL"})+".";
         res.faltaCadastro=true; // habilita "Comunicar a direcao" no card (ver confRenderResultados)
-        out.push(res);return;
+        return res;
       }
     }
     // Tipo do produto: pares/pecas sao vendidos por tamanho (cm) e precisam do
@@ -1943,13 +1974,13 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
       if(!res.medida){
         res.status="SEM_MEDIDA";
         res.motivo="Nao foi possivel identificar o tamanho (cm) deste item no PDF.";
-        out.push(res);return;
+        return res;
       }
       if(!(row.medidaBase>0)){
         res.status="SEM_MEDIDA";
         res.motivo="Referencia sem medida base cadastrada na tabela.";
         res.faltaCadastro=true;
-        out.push(res);return;
+        return res;
       }
       if(!esc.medidaBateu){
         // Ha mais de uma variante de tamanho cadastrada para esta referencia
@@ -1965,7 +1996,7 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
         // CADASTRAR" de notificarItemSemPreco, que usa o motivo cru).
         res.motivo="Este item tem tamanhos cadastrados com precos diferentes ("+medidasCadastradas.join("cm, ")+"cm), sem base de calculo para conferir. Informar o preco do tamanho solicitado ("+res.medida+"cm) na tabela de precos.";
         res.faltaCadastro=true;
-        out.push(res);return;
+        return res;
       }
       var espCalc=(res.medida/row.medidaBase)*precoTab;
       res.esperado=arred?arred(espCalc):espCalc;
@@ -2039,22 +2070,161 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
       res.motivo=(res.motivo?res.motivo+" ":"")+"Esta referencia tem "+res.opcoes.length+" precos cadastrados (variantes) para esta UF/medida — confira as opcoes abaixo"+(melhor?", o pedido confere com uma delas.":" e nenhuma confere com o pedido.");
     }
     if(hit.goma!==blocoGoma){
-      res.motivo=(res.motivo?res.motivo+" ":"")+"Atencao: o pedido indica item "+(blocoGoma?"COM":"SEM")+" goma, mas a referencia casada esta cadastrada como "+(hit.goma?"COM":"SEM")+" goma.";
+      avisar("Atencao: o pedido indica item "+(blocoGoma?"COM":"SEM")+" goma, mas a referencia casada esta cadastrada como "+(hit.goma?"COM":"SEM")+" goma.");
     }
     if(hit.viaAlias){
-      res.motivo=(res.motivo?res.motivo+" ":"")+(hit.origemAlias==="ensinado"
+      avisar(hit.origemAlias==="ensinado"
         ? "Identificado por apelido ensinado (\""+hit.alias+"\") — o pedido nao traz a referencia/descricao Marfim cadastrada para este item; provavelmente o cliente usa nomenclatura propria ou nao atualizou a descricao do pedido."
         : "Identificado por codigo antigo (\""+hit.alias+"\") registrado no cadastro (\"ant.\") — a referencia Marfim foi renomeada desde entao.");
     }
     if(avisoVigencia){
-      res.motivo=(res.motivo?res.motivo+" ":"")+avisoVigencia;
+      avisar(avisoVigencia);
     }
     if(avisoVariante){
-      res.motivo=(res.motivo?res.motivo+" ":"")+avisoVariante;
+      avisar(avisoVariante);
     }
-    out.push(res);
+    return res;
+  };
+  var out=[];
+  blocos.forEach(function(bloco){
+    var item=parseFn(bloco);
+    if(!item)return;
+    var blocoGoma=confTemGoma(bloco);
+    var medidaPdf=item.cm||item.mm||0;
+    // candidatas que casam no bloco; vence, em ordem: (1) a variante cuja
+    // MedidaBase cadastrada bate com a medida do pedido -- sem isso, uma
+    // variante que embute a espessura no proprio texto do codigo (ex:
+    // "MFGP 15MM S/GOMA") vencia por codigo mais longo sobre a variante
+    // correta que so declara a espessura na coluna MedidaBase (ex: "MFGP
+    // C/Goma" com MedidaBase=15mm), mesmo com o atributo goma errado; (2) em
+    // empate, a variante cujo atributo goma coincide com o pedido; (3) por
+    // fim, o codigo mais longo (mais especifico). Quando a referencia tem MM
+    // no codigo, testa codigo-base e MM de forma independente (cada um pode
+    // estar em qualquer posicao no bloco).
+    var hits=cands.filter(function(c){
+      if(!c.rx)return false;
+      if(c.rxMm)return !!(c.rxBase&&c.rxBase.test(bloco)&&c.rxMm.test(bloco));
+      return c.rx.test(bloco);
+    });
+    var medidaBate=function(c){
+      return medidaPdf>0&&c.rows.some(function(r){return Math.abs((r.medidaBase||0)-medidaPdf)<0.01;});
+    };
+    hits.sort(function(a,b){
+      var ma=medidaBate(a)?1:0,mb=medidaBate(b)?1:0;
+      if(mb!==ma)return mb-ma;
+      var ga=(a.goma===blocoGoma)?1:0,gb=(b.goma===blocoGoma)?1:0;
+      if(gb!==ga)return gb-ga;
+      return b.norm.length-a.norm.length;
+    });
+    var hit=hits[0]||null;
+    if(!hit){
+      var res={seq:item.seq,bloco:bloco,precoPdf:item.preco,qtd:item.qtd,medida:0,medidaLabel:"",refNome:"",descricao:"",unidade:"",vigencia:"",esperado:null,status:"",motivo:""};
+      // Item que o admin marcou como fora da tabela deste cliente (salvarIgnoradoConf):
+      // deixa de sinalizar — status neutro IGNORADO.
+      var nbIgn=normTxt(bloco);
+      if(ignorados.length&&ignorados.some(function(ig){return nbIgn.indexOf(ig)>=0;})){
+        res.status="IGNORADO";
+        res.motivo="Item marcado como fora da tabela de preco deste cliente.";
+        out.push(res);return;
+      }
+      res.status="NAO_CADASTRADO";
+      // Distingue dois casos para deixar claro no card POR QUE nao casou:
+      // (1) a referencia-BASE existe na tabela, mas a variante de medida (mm) do
+      //     pedido nao esta cadastrada (ex.: PDF "M12021 8MM" e a tabela so tem
+      //     "M12021 6MM") — o codigo casa, a medida nao;
+      // (2) nenhum codigo compativel existe na tabela (referencia inexistente).
+      var quase=cands.filter(function(c){return c.rxBase&&c.codigoBase&&c.rxBase.test(bloco);});
+      if(quase.length){
+        var cods={},meds={};
+        quase.forEach(function(c){cods[c.codigoBase.toUpperCase()]=c.codigoBase;if(c.medidaMm)meds[c.medidaMm]=1;});
+        var listaCod=Object.keys(cods).map(function(kk){return cods[kk];});
+        var listaMed=Object.keys(meds);
+        var mmPedido=confMedidaPdf(bloco,quase[0].rxBase);
+        res.refNome=listaCod.join(" / ");
+        res.motivo="A referencia base "+listaCod.join(" / ")+" existe na tabela"
+          +(listaMed.length?", mas cadastrada apenas na(s) medida(s) "+listaMed.join(", "):"")
+          +". "+(mmPedido?("O pedido pede "+mmPedido+", que nao esta cadastrada para esta referencia."):"A medida do pedido nao casou com nenhuma variante cadastrada (confira o trecho do PDF abaixo).")
+          +" Verifique se falta cadastrar essa variante; se realmente nao existir, comunique a direcao.";
+      }else{
+        res.motivo="Referencia nao localizada na tabela de preco deste cliente — nenhum codigo compativel foi encontrado. Verifique o cadastro; nao existindo o item, comunique a direcao.";
+      }
+      out.push(res);return;
+    }
+    // O item cita mais de uma referencia da tabela (ex.: DASS "M21020 MR 110.002
+    // 6MM"): confere cada uma a parte e junta (confCombinarRefs) — o preco do pedido
+    // e comparado com o de todas, nao so com o da candidata preferida.
+    var fams=hits.length>1?confFamiliasCitadas(hits,bloco):[];
+    if(fams.length>1){
+      out.push(confCombinarRefs(fams.map(function(f){return avaliar(f.hits[0],item,bloco,blocoGoma);}),rotuloUf));
+      return;
+    }
+    out.push(avaliar(hit,item,bloco,blocoGoma));
   });
   return out;
+}
+
+// Resultado de um item que cita 2+ referencias da tabela (confFamiliasCitadas): cada
+// uma ja foi conferida a parte (lista, na ordem em que aparecem no pedido).
+// - alguma confere → OK por ela, citando as outras e o preco delas;
+// - so o preco VENCIDO de uma confere → o VENCIDO dela;
+// - nenhuma confere → DIVERGENTE com o esperado de cada uma (esperadoLista; sem
+//   "esperado" unico): o preco esta errado qualquer que seja a referencia pedida;
+// - nenhuma tem preco → o status da primeira (SEM_PRECO/SEM_MEDIDA), citando as outras.
+// opcoes: um preco possivel por linha (referencia + descricao + vigencia), no mesmo
+// formato das variantes de uma referencia; multiRef faz o card mostrar a referencia.
+function confCombinarRefs(lista,rotuloUf){
+  var preco=lista[0].precoPdf,nomes=[],opcoes=[],resumo=[];
+  lista.forEach(function(r){
+    nomes.push(r.refNome);
+    var vencido=r.status==="VENCIDO",precos=[];
+    var add=function(o){
+      opcoes.push(o);
+      if(o.esperado!=null&&!precos.some(function(p){return confPrecoConfere(p,o.esperado);}))precos.push(o.esperado);
+    };
+    if(r.opcoes&&r.opcoes.length){
+      r.opcoes.forEach(function(o){add({ref:o.ref||r.refNome,descricao:o.descricao,esperado:o.esperado,medidaLabel:o.medidaLabel,vigencia:o.vigencia,match:!vencido&&o.match,nota:vencido?"sem vigencia na data do pedido":""});});
+    }else if(r.esperado!=null){
+      add({ref:r.refNome,descricao:r.descricao,esperado:r.esperado,medidaLabel:r.medidaLabel,vigencia:r.vigenciaAnterior||r.vigencia,
+        match:!vencido&&confPrecoConfere(preco,r.esperado),nota:vencido?"sem vigencia na data do pedido":(r.vigenciaAnterior?"preco da vigencia anterior":"")});
+    }else{
+      add({ref:r.refNome,descricao:r.descricao,esperado:null,medidaLabel:r.medidaLabel,vigencia:r.vigencia,match:false,
+        nota:r.status==="SEM_PRECO"?"sem preco "+rotuloUf+" cadastrado":r.motivo});
+    }
+    resumo.push(r.refNome+" "+(precos.length?precos.map(fmt).join(" / "):(r.status==="SEM_PRECO"?"sem preco "+rotuloUf:"sem medida para calcular")));
+  });
+  var juntar=function(a){return a.length>1?a.slice(0,-1).join(", ")+" e "+a[a.length-1]:a.join("");};
+  var copia=function(r){var c={};for(var k in r)if(Object.prototype.hasOwnProperty.call(r,k))c[k]=r[k];c.opcoes=opcoes;c.multiRef=true;c.refsCitadas=nomes;return c;};
+  var outras=function(fora){var o=[];lista.forEach(function(r,i){if(fora.indexOf(r)<0)o.push(resumo[i]);});return o.length?(o.length>1?" Tambem citadas: ":" Tambem citada: ")+o.join(" · ")+".":"";};
+  var citadas="O pedido cita "+lista.length+" referencias da tabela ("+juntar(nomes)+")";
+  var oks=lista.filter(function(r){return r.status==="OK";});
+  if(oks.length){
+    var ok=copia(oks[0]);
+    ok.motivo=citadas+": o preco confere com "+juntar(oks.map(function(r){return r.refNome;}))+"."+outras(oks)+(oks[0].avisos&&oks[0].avisos.length?" "+oks[0].avisos.join(" "):"");
+    return ok;
+  }
+  var venc=lista.filter(function(r){return r.status==="VENCIDO"&&r.esperado!=null&&confPrecoConfere(preco,r.esperado);})[0];
+  if(venc){
+    var rv=copia(venc);
+    rv.motivo=venc.motivo+" "+citadas+": o preco confere com o de "+venc.refNome+", sem vigencia."+outras([venc]);
+    return rv;
+  }
+  if(opcoes.some(function(o){return o.esperado!=null;})){
+    var base=lista[0],mesma=lista.every(function(r){return r.medidaLabel===base.medidaLabel;});
+    var esperados=[],avisos=[];
+    opcoes.forEach(function(o){if(o.esperado!=null&&!esperados.some(function(e){return confPrecoConfere(e,o.esperado);}))esperados.push(o.esperado);});
+    lista.forEach(function(r){(r.avisos||[]).forEach(function(a){avisos.push(r.refNome+": "+a);});});
+    var div={seq:base.seq,bloco:base.bloco,precoPdf:preco,qtd:base.qtd,medida:mesma?base.medida:0,medidaLabel:mesma?base.medidaLabel:"",
+      refNome:nomes.join(" / "),descricao:"",unidade:base.unidade,vigencia:"",esperado:null,esperadoLista:esperados,status:"DIVERGENTE",
+      motivo:"O cliente enviou este pedido com o preco errado. Pedido: "+fmt(preco)+" · Tabela vigente: "+resumo.join(" · ")+". "
+        +citadas+" e o preco nao confere com nenhuma — confira abaixo qual o cliente quis."+(avisos.length?" "+avisos.join(" "):""),
+      avisos:avisos,opcoes:opcoes,multiRef:true,refsCitadas:nomes};
+    // uma das referencias sem preco/medida cadastrado: mantem "Comunicar a direcao"
+    if(lista.some(function(r){return r.faltaCadastro;}))div.faltaCadastro=true;
+    return div;
+  }
+  var sem=copia(lista[0]);
+  sem.motivo=(sem.motivo?sem.motivo+" ":"")+citadas+"; nenhuma tem preco para conferir."+outras([lista[0]]);
+  return sem;
 }
 
 var CONF_STATUS={
@@ -2368,20 +2538,25 @@ function confRenderResultados(item){
       r.descricao=linhaItem.length>90?linhaItem.slice(0,90)+"…":linhaItem;
     }
     var precoHtml="<div class=\"ref-price\"><div class=\"ref-price-val\">"+fmt(r.precoPdf)+"</div><div class=\"ref-price-label\">no pedido</div>"
-      +(r.esperado!=null?"<div class=\"ref-price-label\" style=\"margin-top:4px\">Esperado: <strong style=\"color:"+(r.status==="OK"?"var(--success)":"var(--danger)")+"\">"+fmt(r.esperado)+"</strong></div>":"")
+      +(r.esperado!=null?"<div class=\"ref-price-label\" style=\"margin-top:4px\">Esperado: <strong style=\"color:"+(r.status==="OK"?"var(--success)":"var(--danger)")+"\">"+fmt(r.esperado)+"</strong></div>"
+        // item que cita 2+ referencias e nao confere com nenhuma: o esperado de cada uma
+        :(r.esperadoLista&&r.esperadoLista.length?"<div class=\"ref-price-label\" style=\"margin-top:4px\">Esperado: <strong style=\"color:var(--danger)\">"+r.esperadoLista.map(fmt).join(" ou ")+"</strong></div>":""))
       +"</div>";
     var badges="<span class=\"badge "+st.cls+"\">"+st.label+"</span>"
       +(r.vigencia?"<span class=\"badge\">&#x1F4C5; "+escHtml(r.vigencia)+"</span>":"")
       +(r.vigenciaAnterior?"<span class=\"badge warn\">&#x26A0; Preco usado da vigencia "+escHtml(r.vigenciaAnterior)+"</span>":"")
-      +(r.opcoes?"<span class=\"badge warn\">&#x2696; "+r.opcoes.length+" precos cadastrados</span>":"")
+      +(r.opcoes?"<span class=\"badge warn\">&#x2696; "+(r.multiRef?r.refsCitadas.length+" referencias no pedido":r.opcoes.length+" precos cadastrados")+"</span>":"")
       +(g.n>1?"<span class=\"badge\">"+g.n+" linha(s) no pedido</span>":"")
       +(g.qtdTotal>0?"<span class=\"badge\">Qtde: "+Number(g.qtdTotal).toLocaleString("pt-BR")+"</span>":"");
     var seqsTxt=g.seqs.length?("Seq "+g.seqs.slice(0,15).join(", ")+(g.seqs.length>15?"…":"")):"";
-    var opcoesHtml=r.opcoes?("<div class=\"ref-obs\" style=\"border-left-color:var(--warn)\"><strong>Precos cadastrados para esta referencia (variantes) — confira qual confere com o pedido:</strong>"
+    var opcoesHtml=r.opcoes?("<div class=\"ref-obs\" style=\"border-left-color:var(--warn)\"><strong>"
+      +(r.multiRef?"O pedido cita mais de uma referencia — preco de cada uma:":"Precos cadastrados para esta referencia (variantes) — confira qual confere com o pedido:")+"</strong>"
       +"<ul style=\"margin:6px 0 0 18px;padding:0\">"
       +r.opcoes.map(function(o){
-        return "<li>"+fmt(o.esperado)+(o.medidaLabel?" ("+escHtml(o.medidaLabel)+")":"")+(o.descricao?" — "+escHtml(o.descricao):"")
-          +" <span style=\"color:var(--text2)\">["+escHtml(o.vigencia)+"]</span>"
+        return "<li>"+(r.multiRef&&o.ref?"<strong>"+escHtml(o.ref)+"</strong>: ":"")
+          +(o.esperado!=null?fmt(o.esperado):"—")+(o.medidaLabel?" ("+escHtml(o.medidaLabel)+")":"")+(o.descricao?" — "+escHtml(o.descricao):"")
+          +(o.vigencia?" <span style=\"color:var(--text2)\">["+escHtml(o.vigencia)+"]</span>":"")
+          +(o.nota?" <em style=\"color:var(--warn)\">"+escHtml(o.nota)+"</em>":"")
           +(o.match?" <strong style=\"color:var(--success)\">&#x2713; confere com o pedido ("+fmt(r.precoPdf)+")</strong>":"")
           +"</li>";
       }).join("")+"</ul></div>"):"";

@@ -611,7 +611,9 @@ let dassOk=false;
   // 3) largura na descricao (uma referencia so)
   r=conf(item("MR 110.002 6MM EARTH STRATA","1,3000"));
   eq("MR110.002 6MM: so a linha de 6mm (antes: opcao de 8mm, CONFIRME O ITEM)",[r.status,r.descricao,cent(r.esperado),!!r.opcoes],["DIVERGENTE","(cad.tear tub.recicl.6mm M21020)",136,false]);
-  r=conf(item("M21020 8MM EARTH STRATA","1,3000"));
+  // sem a linha "FIO PET": com ela a versao reciclada MR110.002 8MM entra junto (ver
+  // secao [Versao reciclada (PET/REC)])
+  r=conf(item("M21020 8MM EARTH STRATA","1,3000").replace("\nFIO PET",""));
   eq("M21020 8MM: so a linha de 8mm (antes: opcao 6mm New Balance)",[r.status,r.refNome,r.descricao,cent(r.esperado),!!r.opcoes],["DIVERGENTE","M21020","(cad.tear fio Relfexx 8mm)",104,false]);
   [[{ref:"M21020 6mm",descricao:"(cad.tear reflexx/Polimp)"},6],
    [{ref:"MR110.002",descricao:"(cad.tear tub.recicl.6mm M21020)"},6],
@@ -772,4 +774,92 @@ let codigoOk=false;
   codigoOk=problemas.length===0;
 })();
 
-process.exit(ok&&ensinarOk&&anigerOk&&anigerPdfOk&&regrasOk&&beiraRioOk&&bibiOk&&dassOk&&codigoOk?0:1);
+// ===== versao reciclada citada pelo codigo original (PET/REC) =====
+// Achado real DASS (pedido 16472400, 12/2026): "ATACADOR M10046 6MM C/FIO PET ...
+// 100%PES REC." — o cliente escreve o codigo original (M10046, CE 0,83) para o item
+// reciclado, que na tabela e a MR110.001 "(cad.tub.tear recicl.6mm M10046)" (CE 1,12).
+// Antes: 3 x DIVERGENTE contra a M10046. Agora, com PET/REC no pedido, a versao
+// reciclada que a tabela liga ao codigo citado entra na conferencia (mesma
+// combinacao da 1.3.0): 3 x OK pela MR110.001, citando o preco da M10046.
+let recicOk=false;
+(function(){
+  const problemas=[];let nVerif=0;
+  const eq=(nome,obtido,esperado)=>{nVerif++;if(JSON.stringify(obtido)!==JSON.stringify(esperado))problemas.push(nome+": "+JSON.stringify(obtido)+" != "+JSON.stringify(esperado));};
+  ["confMapaReciclados","confIndicadorReciclado","confReciclagens"].forEach(fn=>{if(typeof F[fn]!=="function")problemas.push("funcao ausente: "+fn);});
+  if(problemas.length){console.log("\n[Versao reciclada] ❌",problemas.join("; "));return;}
+  const pBRcel=v=>pBR(String(v==null?"":v).replace(/R\$/gi,"").trim());
+  const dia=s=>{const m=String(s||"").match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);return m?m[1].padStart(2,"0")+"/"+m[2].padStart(2,"0")+"/"+m[3]:"";};
+  const lerRefs=p=>parseCSV(fs.readFileSync(path.join(ROOT,p),"utf8")).slice(1).filter(r=>r[0]&&r[0].trim()).map((r,i)=>({
+    linha:i+2,ref:(r[0]||"").trim(),descricao:(r[1]||"").trim(),preco:pBRcel(r[2]),
+    dataInicio:dia(r[3]),dataFim:dia(r[4])||"Sem vencimento",obs:(r[5]||"").trim(),
+    unidade:(r[6]||"metros").trim(),medidaBase:pBRcel(r[7]),medidaBaseLabel:(r[7]||"").trim(),
+    precoRS:pBRcel(r[8]),precoBA:pBRcel(r[9]),precoCE:pBRcel(r[10]),precoMG:pBRcel(r[11]),precoAtivo:pBRcel(r[13])>0,aliasesConf:"",codigoConf:""
+  }));
+  const cent=v=>v==null?null:Math.round(v*100+1e-9);
+  const txt=s=>String(s||"").replace(/ /g," ");
+  const tabelas=fs.readdirSync(ROOT).filter(f=>/^tabela de pre.*CLIENTE.*\.csv$/.test(f));
+  const csv=nome=>tabelas.find(f=>f.indexOf(nome+" CLIENTE")>=0);
+  if(!["DASS","DILLY","RAMARIM"].every(csv)||!fs.existsSync(path.join(DIR,"dass_pdf_linhas.json"))){console.log("\n[Versao reciclada] tabela/fixture ausente — pulado");recicOk=true;return;}
+  const refsD=lerRefs(csv("DASS")),refsDi=lerRefs(csv("DILLY"));
+
+  // 1) a ligacao vem da tabela: familia reciclada (MR... ou recicl./rec./PET) que cita
+  // outro codigo da tabela. 38 pares nas tabelas reais; nenhum nas outras 4.
+  const pares={};tabelas.forEach(f=>{const rel=F.confMapaReciclados(lerRefs(f));pares[f.replace(/^tabela de pre\S+ - /,"").replace(/ CLIENTE.*$/,"")]=Object.keys(rel).reduce((a,k)=>a+rel[k].length,0);});
+  eq("pares original → reciclada por tabela",pares,{ANIGER:0,"BEIRA-RIO":0,BIBI:0,DAKOTA:0,DASS:15,DILLY:10,RAMARIM:13});
+  const relD=F.confMapaReciclados(refsD),relDi=F.confMapaReciclados(refsDi);
+  eq("DASS: M10046 → MR110.001; M12125 → 6mm e 8mm; M21020 → MR110.002",[relD.M10046,relD.M12125,relD.M21020],[["MR110001"],["MR110004","MR110006"],["MR110002"]]);
+  eq("DILLY: M15051 → so a MR140.018 (M15105 'c/detalhe M15051' nao e reciclada)",relDi.M15051,["MR140018"]);
+  eq("indicador no pedido: palavra inteira",["C/FIO PET BRANCO 100%PES REC.","PETITE JOLIE","SITUACAO RECEBIDA","PRECO","FIO RPET","CADARCO RECICLADO","RECYCLED"].map(F.confIndicadorReciclado),
+    ["PET/REC","","","","RPET","RECICLADO","RECYCLED"]);
+
+  // 2) pedido real 16472400 (Marfim CE → coluna CE)
+  const l=JSON.parse(fs.readFileSync(path.join(DIR,"dass_pdf_linhas.json"),"utf8"))["16472400.pdf"],c=F.confParseCampos(l);
+  eq("16472400 cabecalho",[c.ordem,c.emissao,c.uf,c.prazoPagamento,c.marca],["16472400","03/12/2026","CE","90","ADIDAS"]);
+  const res=F.confValidar(F.confExtrairBlocos(l),refsD,c.uf,c.emissao,null);
+  eq("16472400: 3 OK pela MR110.001 (CE 1,12: 110/115/120cm)",res.map(r=>[r.status,r.refNome,cent(r.esperado),r.multiRef,r.refsInferidas]),
+    [["OK","MR110.001",123,true,["MR110.001"]],["OK","MR110.001",129,true,["MR110.001"]],["OK","MR110.001",134,true,["MR110.001"]]]);
+  eq("16472400: motivo cita a M10046 e o preco dela",txt(res[0].motivo),
+    "O pedido cita M10046 com material reciclado (PET/REC); conferido tambem pela versao reciclada MR110.001: o preco confere com MR110.001. Tambem considerada: M10046 R$ 0,91.");
+  eq("16472400 sem PET/REC: igual a antes (so a M10046)",F.confValidar(F.confExtrairBlocos(l.map(x=>x.replace(" C/FIO PET","").replace(" 100%PES REC.",""))),refsD,c.uf,c.emissao,null)
+    .map(r=>[r.status,r.refNome,cent(r.esperado),!!r.multiRef]),[["DIVERGENTE","M10046",91,false],["DIVERGENTE","M10046",95,false],["DIVERGENTE","M10046",100,false]]);
+
+  // 3) os dois lados: preco da original → OK por ela; preco de nenhuma → as duas
+  const it=(desc,preco,cm)=>"1 1370234 ATACADOR "+desc+" PAR PAR 54074200 17/12/2026 "+preco+" 0,00 "+preco+" 0\nQuantidade: | "+cm+"CM/17 | Vlr.desc: 0,0000 Vlr.desp: 0,0000 Qtde total: 17,0000 Vlr. total: "+(17*parseFloat(preco.replace(",","."))).toFixed(4).replace(".",",");
+  const V=(b,refs,uf,em)=>F.confValidar([b],refs||refsD,uf||"CE",em||"03/12/2026",null)[0];
+  const DESC="M10046 6MM C/FIO PET BRANCO 2 5972 100%PES REC. M10046 .2 5972";
+  let r=V(it(DESC,"0,9100",110));
+  eq("preco da M10046: OK por ela, citando a MR110.001",[r.status,r.refNome,cent(r.esperado),/Tambem considerada: MR110\.001 R\$ 1,23\./.test(txt(r.motivo))],["OK","M10046",91,true]);
+  r=V(it(DESC,"1,0000",110));
+  eq("preco de nenhuma: DIVERGENTE com o esperado das duas",[r.status,r.refNome,(r.esperadoLista||[]).map(cent),r.refsInferidas],["DIVERGENTE","M10046 / MR110.001",[91,123],["MR110.001"]]);
+
+  // 4) largura: M12125 (so "M12125 6mm") → MR.110.004 (6mm, CE 1,04) e MR110.006 (8mm, CE 1,24)
+  r=V(it("M12125 6MM C/FIO PET","1,1400",110));
+  eq("6MM: so a reciclada de 6mm",[r.status,r.refNome,r.refsCitadas,r.refsInferidas],["OK","MR.110.004",["M12125 6mm","MR.110.004"],["MR.110.004"]]);
+  r=V(it("M12125 8MM C/FIO PET","1,3600",110));
+  eq("8MM (original sem 8mm): confere pela reciclada de 8mm",[r.status,r.refNome,cent(r.esperado),!!r.multiRef,txt(r.motivo)],
+    ["OK","MR110.006",136,false,"O pedido cita M12125 8MM (sem essa variante na tabela) com material reciclado (PET); conferido pela versao reciclada MR110.006."]);
+  eq("8MM sem PET: Nao cadastrado, como antes",V(it("M12125 8MM","1,3600",110)).status,"NAO_CADASTRADO");
+  r=V(it("M12125 C/FIO PET","1,0000",110));
+  eq("sem largura: as duas recicladas",[r.status,r.refNome,(r.esperadoLista||[]).map(cent)],["DIVERGENTE","MR.110.004 / MR110.006",[114,136]]);
+  r=V(it("M21020 8MM EARTH STRATA FIO PET","1,3000",140),null,"BA","25/11/2026");
+  eq("M21020 8MM + PET: entra a MR110.002 8MM (a 6mm nao)",[r.status,r.refNome,(r.esperadoLista||[]).map(cent)],["DIVERGENTE","M21020 / MR110.002 8MM",[104,139]]);
+
+  // 5) o que nao muda: pedido que ja cita as duas (1.3.0), codigo na coluna Q, DILLY
+  r=V(it("M21020 MR 110.002 6MM EARTH STRATA 5975 100%PET C/ M21020 MR","1,3600",140),null,"BA","25/11/2026");
+  eq("1.3.0 (cita as duas): sem referencia inferida",[r.status,r.refNome,r.refsInferidas],["OK","MR110.002",undefined]);
+  const comQ=refsD.map(x=>x.ref==="M10046"?Object.assign({},x,{codigoConf:"1370234"}):x);
+  eq("codigo na coluna Q manda: sem inferencia",F.confValidar(F.confExtrairBlocos(l),comQ,c.uf,c.emissao,null).map(x=>[x.status,x.refNome,!!x.multiRef])[0],["DIVERGENTE","M10046",false]);
+  r=V(it("M15051 8MM FIO PET","1,4600",100),refsDi,"RS","25/11/2026");
+  eq("DILLY M15051 + PET: OK pela MR140.018",[r.status,r.refNome,r.refsInferidas],["OK","MR140.018",["MR140.018"]]);
+
+  // 6) card: selo e titulo da lista dizem "consideradas"; o da 1.3.0 continua "no pedido"
+  const html=F.confRenderResultados({id:1,campos:{},prazoCadastradoTodos:[],resultados:res.slice(0,1)});
+  eq("card",[/2 referencias consideradas/.test(html),/Referencias consideradas \(o pedido indica material reciclado\)/.test(html),/<strong>MR110\.001<\/strong>: R\$\s1,23/.test(html),/<strong>M10046<\/strong>: R\$\s0,91/.test(html),/referencias no pedido/.test(html)],
+    [true,true,true,true,false]);
+
+  console.log("\n[Versao reciclada (PET/REC)] "+(problemas.length?"❌ "+problemas.length+" falha(s)":"✅ "+nVerif+" verificacoes OK"));
+  problemas.slice(0,12).forEach(p=>console.log("   !",p));
+  recicOk=problemas.length===0;
+})();
+
+process.exit(ok&&ensinarOk&&anigerOk&&anigerPdfOk&&regrasOk&&beiraRioOk&&bibiOk&&dassOk&&codigoOk&&recicOk?0:1);

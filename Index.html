@@ -941,6 +941,68 @@ function confFamiliasCitadas(hits,bloco){
   return lista.filter(function(f){return f.trechos.some(function(a){return !dentroDeOutro(f,a);});})
     .sort(function(a,b){return inicio(a)-inicio(b);});
 }
+// Versao reciclada citada pelo codigo original — achado real DASS (pedido 16472400,
+// 12/2026): "ATACADOR M10046 6MM C/FIO PET ... 100%PES REC.". O cliente escreve o
+// codigo original (M10046) para o item reciclado, que na tabela e outra referencia
+// (MR110.001 "(cad.tub.tear recicl.6mm M10046)"), com outro preco. A ligacao vem da
+// propria tabela: familia reciclada (codigo MR... ou texto com recicl./rec./PET) que
+// cita outro codigo da tabela e a versao reciclada dele. Mesma familia de
+// confValidar (codigo-base). Retorna {familiaOriginal: [familiasRecicladas]}.
+var CONF_RX_RECICL_TAB=/recic|recil|\brec\b|\bpet\b/i;
+function confMapaReciclados(refs){
+  var txtFam={},rel={};
+  refs.forEach(function(r){
+    var base=confBaseRef(r.ref),v=extrairVarianteMm(base),f=normTxt(v?v.codigoBase:base);
+    if(normTxt(base).length<3)return;
+    txtFam[f]=(txtFam[f]||"")+" "+String(r.ref||"")+" "+String(r.descricao||"");
+  });
+  Object.keys(txtFam).forEach(function(f){
+    var txt=txtFam[f];
+    if(!/^MR/.test(f)&&!CONF_RX_RECICL_TAB.test(txt))return;
+    (txt.match(/[A-Za-z]{1,4}[\s.\/-]?\d{2,}(?:[.\/-]?\d+)*/g)||[]).forEach(function(t){
+      var x=normTxt(t);
+      if(x===f||txtFam[x]===undefined)return;
+      var l=rel[x]||(rel[x]=[]);
+      if(l.indexOf(f)<0)l.push(f);
+    });
+  });
+  return rel;
+}
+// Palavras do pedido que indicam material reciclado, como palavra inteira
+// ("PETITE", "RECEBIDA" e "PRECO" nao contam). Retorna "PET/REC" ou "".
+function confIndicadorReciclado(txt){
+  var vistos=[],re=/\b(R?PET|REC|RECI[CL][A-Z]*|RECYCL[A-Z]*)\b/gi,m;
+  while((m=re.exec(String(txt||"")))){var w=m[1].toUpperCase();if(vistos.indexOf(w)<0)vistos.push(w);}
+  return vistos.join("/");
+}
+// Versoes recicladas das familias citadas que o pedido nao cita: uma candidata por
+// familia, na largura do pedido (rxMm e largura da Descricao — "6MM" nao puxa a
+// reciclada de 8mm) e com a mesma preferencia das candidatas citadas (medida,
+// goma, codigo mais longo). candsPorFam: candidatas de confValidar por familia.
+function confReciclagens(familias,rel,candsPorFam,bloco,blocoGoma,medidaPdf){
+  var ja={},grupos={},ordem=[],larg=confLargurasPedido(bloco),temLarg=Object.keys(larg).length>0;
+  familias.forEach(function(f){ja[f]=1;});
+  familias.forEach(function(f){
+    (rel[f]||[]).forEach(function(fr){
+      if(ja[fr]||grupos[fr])return;
+      var ok=(candsPorFam[fr]||[]).filter(function(c){
+        if(c.rxMm&&!c.rxMm.test(bloco))return false;
+        return !temLarg||c.rows.some(function(r){var w=confLarguraLinha(r);return !w||!!larg[w];});
+      });
+      if(ok.length){grupos[fr]=ok;ordem.push(fr);}
+    });
+  });
+  var bate=function(c){return medidaPdf>0&&c.rows.some(function(r){return Math.abs((r.medidaBase||0)-medidaPdf)<0.01;});};
+  return ordem.map(function(fr){
+    return grupos[fr].sort(function(a,b){
+      var ma=bate(a)?1:0,mb=bate(b)?1:0;
+      if(mb!==ma)return mb-ma;
+      var ga=a.goma===blocoGoma?1:0,gb=b.goma===blocoGoma?1:0;
+      if(gb!==ga)return gb-ga;
+      return b.norm.length-a.norm.length;
+    })[0];
+  });
+}
 // Extrai a largura em MM mencionada na Descricao/Observacoes de um item de
 // pares/pecas, para corrigir cadastros onde o usuario esqueceu a largura na
 // referencia (ela vira sufixo: "M21020" + desc "...6mm..." → "M21020 6MM").
@@ -1932,6 +1994,9 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
   });
   var cands=Object.keys(mapa).map(function(k){return mapa[k];});
   var porCodigo=confIndiceCodigos(refs); // codigo do cliente (coluna Q) → linhas
+  // original → versoes recicladas (ver confMapaReciclados) e candidatas por familia
+  var reciclados=confMapaReciclados(refs),candsPorFam={};
+  cands.forEach(function(c){if(!c.viaAlias)(candsPorFam[c.familia]=candsPorFam[c.familia]||[]).push(c);});
   var emissao=dataBR(emissaoStr);
   // Confere o item do pedido contra UMA referencia casada (hit): unidade, largura,
   // vigencia, coluna de preco e proporcional. Chamada uma vez por item — ou uma
@@ -2208,6 +2273,24 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
       //     "M12021 6MM") — o codigo casa, a medida nao;
       // (2) nenhum codigo compativel existe na tabela (referencia inexistente).
       var quase=cands.filter(function(c){return c.rxBase&&c.codigoBase&&c.rxBase.test(bloco);});
+      // Pedido reciclado (PET/REC) que cita o codigo original numa variante que a
+      // tabela nao tem (ex.: "M12125 8MM ... PET", so existe "M12125 6mm") e a versao
+      // reciclada tem: confere por ela em vez de "Nao cadastrado".
+      var recQ=quase.length?confIndicadorReciclado(bloco):"";
+      if(recQ){
+        var famQ=[];quase.forEach(function(c){if(famQ.indexOf(c.familia)<0)famQ.push(c.familia);});
+        var recsQ=confReciclagens(famQ,reciclados,candsPorFam,bloco,blocoGoma,medidaPdf);
+        if(recsQ.length){
+          var mmQ=confMedidaPdf(bloco,quase[0].rxBase),origemQ=quase[0].codigoBase+(mmQ?" "+mmQ:"");
+          if(recsQ.length>1){
+            out.push(confCombinarRefs(recsQ.map(function(h){return avaliar(h,item,bloco,blocoGoma);}),rotuloUf,{n:recsQ.length,indicador:recQ,origem:origemQ}));
+            return;
+          }
+          var rq=avaliar(recsQ[0],item,bloco,blocoGoma);
+          rq.motivo="O pedido cita "+origemQ+" (sem essa variante na tabela) com material reciclado ("+recQ+"); conferido pela versao reciclada "+rq.refNome+"."+(rq.motivo?" "+rq.motivo:"");
+          out.push(rq);return;
+        }
+      }
       if(quase.length){
         var cods={},meds={};
         quase.forEach(function(c){cods[c.codigoBase.toUpperCase()]=c.codigoBase;if(c.medidaMm)meds[c.medidaMm]=1;});
@@ -2228,8 +2311,14 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
     // 6MM"): confere cada uma a parte e junta (confCombinarRefs) — o preco do pedido
     // e comparado com o de todas, nao so com o da candidata preferida.
     var fams=hits.length>1?confFamiliasCitadas(hits,bloco):[];
-    if(fams.length>1){
-      out.push(confCombinarRefs(fams.map(function(f){return avaliar(f.hits[0],item,bloco,blocoGoma);}),rotuloUf));
+    var usados=fams.length>1?fams.map(function(f){return f.hits[0];}):[hit];
+    // Pedido reciclado (PET/REC): as versoes recicladas das referencias citadas
+    // entram junto (confMapaReciclados) — o cliente escreve o codigo original para
+    // o item reciclado (achado real DASS: "M10046 ... FIO PET ... REC." = MR110.001).
+    var rec=confIndicadorReciclado(bloco);
+    var recs=rec?confReciclagens(usados.map(function(h){return h.familia;}),reciclados,candsPorFam,bloco,blocoGoma,medidaPdf):[];
+    if(usados.length+recs.length>1){
+      out.push(confCombinarRefs(usados.concat(recs).map(function(h){return avaliar(h,item,bloco,blocoGoma);}),rotuloUf,recs.length?{n:recs.length,indicador:rec}:null));
       return;
     }
     out.push(avaliar(hit,item,bloco,blocoGoma));
@@ -2246,7 +2335,10 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
 // - nenhuma tem preco → o status da primeira (SEM_PRECO/SEM_MEDIDA), citando as outras.
 // opcoes: um preco possivel por linha (referencia + descricao + vigencia), no mesmo
 // formato das variantes de uma referencia; multiRef faz o card mostrar a referencia.
-function confCombinarRefs(lista,rotuloUf){
+// inf ({n, indicador, origem}): as n ultimas da lista sao versoes recicladas que o
+// pedido nao cita (confReciclagens) — o texto diz "considerada", nao "citada";
+// origem: codigo citado sem variante na tabela (so as recicladas na lista).
+function confCombinarRefs(lista,rotuloUf,inf){
   var preco=lista[0].precoPdf,nomes=[],opcoes=[],resumo=[];
   lista.forEach(function(r){
     nomes.push(r.refNome);
@@ -2267,9 +2359,14 @@ function confCombinarRefs(lista,rotuloUf){
     resumo.push(r.refNome+" "+(precos.length?precos.map(fmt).join(" / "):(r.status==="SEM_PRECO"?"sem preco "+rotuloUf:"sem medida para calcular")));
   });
   var juntar=function(a){return a.length>1?a.slice(0,-1).join(", ")+" e "+a[a.length-1]:a.join("");};
-  var copia=function(r){var c={};for(var k in r)if(Object.prototype.hasOwnProperty.call(r,k))c[k]=r[k];c.opcoes=opcoes;c.multiRef=true;c.refsCitadas=nomes;return c;};
-  var outras=function(fora){var o=[];lista.forEach(function(r,i){if(fora.indexOf(r)<0)o.push(resumo[i]);});return o.length?(o.length>1?" Tambem citadas: ":" Tambem citada: ")+o.join(" · ")+".":"";};
-  var citadas="O pedido cita "+lista.length+" referencias da tabela ("+juntar(nomes)+")";
+  var nInf=inf?inf.n:0,citN=nomes.slice(0,nomes.length-nInf),infN=nomes.slice(nomes.length-nInf);
+  var copia=function(r){var c={};for(var k in r)if(Object.prototype.hasOwnProperty.call(r,k))c[k]=r[k];c.opcoes=opcoes;c.multiRef=true;c.refsCitadas=nomes;if(nInf)c.refsInferidas=infN;return c;};
+  var outras=function(fora){var o=[];lista.forEach(function(r,i){if(fora.indexOf(r)<0)o.push(resumo[i]);});
+    var t=nInf?"considerada":"citada";return o.length?(o.length>1?" Tambem "+t+"s: ":" Tambem "+t+": ")+o.join(" · ")+".":"";};
+  var citadas=nInf
+    ?"O pedido cita "+(citN.length?juntar(citN):inf.origem+" (sem essa variante na tabela)")+" com material reciclado ("+inf.indicador+"); conferido "
+      +(citN.length?"tambem ":"")+(infN.length>1?"pelas versoes recicladas ":"pela versao reciclada ")+juntar(infN)
+    :"O pedido cita "+lista.length+" referencias da tabela ("+juntar(nomes)+")";
   var oks=lista.filter(function(r){return r.status==="OK";});
   if(oks.length){
     var ok=copia(oks[0]);
@@ -2292,6 +2389,7 @@ function confCombinarRefs(lista,rotuloUf){
       motivo:"O cliente enviou este pedido com o preco errado. Pedido: "+fmt(preco)+" · Tabela vigente: "+resumo.join(" · ")+". "
         +citadas+" e o preco nao confere com nenhuma — confira abaixo qual o cliente quis."+(avisos.length?" "+avisos.join(" "):""),
       avisos:avisos,opcoes:opcoes,multiRef:true,refsCitadas:nomes};
+    if(nInf)div.refsInferidas=infN;
     // uma das referencias sem preco/medida cadastrado: mantem "Comunicar a direcao"
     if(lista.some(function(r){return r.faltaCadastro;}))div.faltaCadastro=true;
     return div;
@@ -2619,12 +2717,12 @@ function confRenderResultados(item){
     var badges="<span class=\"badge "+st.cls+"\">"+st.label+"</span>"
       +(r.vigencia?"<span class=\"badge\">&#x1F4C5; "+escHtml(r.vigencia)+"</span>":"")
       +(r.vigenciaAnterior?"<span class=\"badge warn\">&#x26A0; Preco usado da vigencia "+escHtml(r.vigenciaAnterior)+"</span>":"")
-      +(r.opcoes?"<span class=\"badge warn\">&#x2696; "+(r.multiRef?r.refsCitadas.length+" referencias no pedido":r.opcoes.length+" precos cadastrados")+"</span>":"")
+      +(r.opcoes?"<span class=\"badge warn\">&#x2696; "+(r.multiRef?r.refsCitadas.length+(r.refsInferidas?" referencias consideradas":" referencias no pedido"):r.opcoes.length+" precos cadastrados")+"</span>":"")
       +(g.n>1?"<span class=\"badge\">"+g.n+" linha(s) no pedido</span>":"")
       +(g.qtdTotal>0?"<span class=\"badge\">Qtde: "+Number(g.qtdTotal).toLocaleString("pt-BR")+"</span>":"");
     var seqsTxt=g.seqs.length?("Seq "+g.seqs.slice(0,15).join(", ")+(g.seqs.length>15?"…":"")):"";
     var opcoesHtml=r.opcoes?("<div class=\"ref-obs\" style=\"border-left-color:var(--warn)\"><strong>"
-      +(r.multiRef?"O pedido cita mais de uma referencia — preco de cada uma:":"Precos cadastrados para esta referencia (variantes) — confira qual confere com o pedido:")+"</strong>"
+      +(r.multiRef?(r.refsInferidas?"Referencias consideradas (o pedido indica material reciclado) — preco de cada uma:":"O pedido cita mais de uma referencia — preco de cada uma:"):"Precos cadastrados para esta referencia (variantes) — confira qual confere com o pedido:")+"</strong>"
       +"<ul style=\"margin:6px 0 0 18px;padding:0\">"
       +r.opcoes.map(function(o){
         return "<li>"+(r.multiRef&&o.ref?"<strong>"+escHtml(o.ref)+"</strong>: ":"")

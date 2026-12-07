@@ -402,8 +402,10 @@ let beiraRioOk=false;
 // ("tabela de preços - BIBI CLIENTE.csv" na raiz). Colunas da aba: I=RS/BA ·
 // J=RS/RS · K=BA/BA (codigos de coluna RS · BA · CE). Conferencia sempre contra o
 // PRECO ATUAL (emissao vazia). Achados reais esperados (nao sao bug de parser):
-//  - 3827105 (RS→RS): J31133 OK · M9043 DIVERGENTE (1,66 x 0,54) · "MEER-2MM" e
-//    "SU-15MM" NAO_CADASTRADO (codigos do pedido != cadastro: MER 2MM / MTM 15MM)
+//  - 3827105 (RS→RS): J31133 OK · M9043 DIVERGENTE (1,66 x 0,54) · "SU-15MM"
+//    NAO_CADASTRADO (codigo do pedido != cadastro: MTM 15MM) · "ATAC ELAST. REDONDO
+//    MEER-2MM" 47cm = MER 2MM (regra "MEER em item REDONDO = MER", 1.6.0; antes
+//    NAO_CADASTRADO) DIVERGENTE (0,92 x 0,88 = 47/100 x RS/RS 1,88)
 //  - 3813667 (BA→BA): MEER 6MM DIVERGENTE x2 (pedido 1,27 x BA/BA 1,23 do "IGUAL
 //    MERR") · "REF4027" NAO_CADASTRADO (cadastro M4027, sem o "M")
 //  - 3826047 (RS→BA): M5163 20MM DIVERGENTE (1,98 x RS/BA 1,75 — a linha ganhou
@@ -414,6 +416,10 @@ let beiraRioOk=false;
 //    confere pela variante "IGUAL MERR" (nao e "vigencia anterior"). Corrigindo a
 //    planilha (renomear para "MEER 6MM" + DataFim na IGUAL MERR) os 3 viram OK.
 //    "REF4027" NAO_CADASTRADO sem o apelido.
+//  - 3842826 (RS→RS, 12/2026): 7 x "ATAC ELAST. REDONDO MEER-2MM" = MER 2MM (par
+//    100cm, RS/RS 1,88; ver secao "Codigo escrito errado"): OK 39/40/42cm e 49cm
+//    denim; DIVERGENTE 45cm (0,82 x 0,85), 49cm caramelo (1,00 x 0,92) e 42cm
+//    grafite (1,00 x 0,79) — preco do pedido.
 let bibiOk=false;
 (function(){
   const fx=path.join(DIR,"bibi_pdf_linhas.json");
@@ -430,10 +436,11 @@ let bibiOk=false;
   }));
   // esperado por OC: [emissao, modalidade, coluna, prazo, status por item na ordem do pedido]
   const esperado={
-    "3827105":["14/05/2026","RS/RS","BA","60",["NAO_CADASTRADO","DIVERGENTE","NAO_CADASTRADO","OK"]],
+    "3827105":["14/05/2026","RS/RS","BA","60",["DIVERGENTE","DIVERGENTE","NAO_CADASTRADO","OK"]],
     "3813667":["05/11/2025","BA/BA","CE","60",["DIVERGENTE","DIVERGENTE","NAO_CADASTRADO"]],
     "3826047":["04/05/2026","RS/BA","RS","60",["DIVERGENTE"]],
-    "3842008":["25/11/2026","BA/BA","CE","60",["DIVERGENTE","DIVERGENTE","DIVERGENTE","NAO_CADASTRADO"]]
+    "3842008":["25/11/2026","BA/BA","CE","60",["DIVERGENTE","DIVERGENTE","DIVERGENTE","NAO_CADASTRADO"]],
+    "3842826":["07/12/2026","RS/RS","BA","60",["OK","OK","OK","DIVERGENTE","DIVERGENTE","OK","DIVERGENTE"]]
   };
   const problemas=[];
   for(const [oc,linhas] of Object.entries(amostras)){
@@ -862,4 +869,83 @@ let recicOk=false;
   recicOk=problemas.length===0;
 })();
 
-process.exit(ok&&ensinarOk&&anigerOk&&anigerPdfOk&&regrasOk&&beiraRioOk&&bibiOk&&dassOk&&codigoOk&&recicOk?0:1);
+// ===== Codigo escrito errado pelo cliente (CONF_CODIGO_CORRIGIDO, 1.6.0) =====
+// Achado real BIBI (pedido 3842826, 12/2026): "ATAC ELAST. REDONDO MEER-2MM". MEER e
+// o elastico chato de tear (6 a 40mm, so na tabela BIBI); o redondo e o MER (MER 2MM,
+// par de 100cm, RS/RS 1,88). Decisao do usuario: item REDONDO que cita MEER e o MER.
+// Antes: 7 x NAO_CADASTRADO ("base MEER existe, mas sem 2MM").
+let corrOk=false;
+(function(){
+  const problemas=[];let nVerif=0;
+  const eq=(nome,obtido,esperado)=>{nVerif++;if(JSON.stringify(obtido)!==JSON.stringify(esperado))problemas.push(nome+": "+JSON.stringify(obtido)+" != "+JSON.stringify(esperado));};
+  if(typeof F.confNotaCorrecao!=="function"||!Array.isArray(F.CONF_CODIGO_CORRIGIDO)){console.log("\n[Codigo escrito errado] ❌ funcao/constante ausente");return;}
+  const fx=path.join(DIR,"bibi_pdf_linhas.json"),csvPath=path.join(ROOT,"tabela de preços - BIBI CLIENTE.csv");
+  if(!fs.existsSync(fx)||!fs.existsSync(csvPath)){console.log("\n[Codigo escrito errado] fixture/tabela ausente — pulado");corrOk=true;return;}
+  const pBRcel=v=>pBR(String(v==null?"":v).replace(/R\$/gi,"").trim());
+  const refs=parseCSV(fs.readFileSync(csvPath,"utf8")).slice(1).filter(r=>r[0]&&r[0].trim()).map((r,i)=>({
+    linha:i+2,ref:(r[0]||"").trim(),descricao:(r[1]||"").trim(),preco:pBRcel(r[2]),
+    dataInicio:(r[3]||"").trim(),dataFim:(r[4]||"").trim(),obs:(r[5]||"").trim(),
+    unidade:(r[6]||"metros").trim(),medidaBase:pBRcel(r[7]),medidaBaseLabel:(r[7]||"").trim(),
+    precoRS:pBRcel(r[8]),precoBA:pBRcel(r[9]),precoCE:pBRcel(r[10]),precoMG:pBRcel(r[11]),aliasesConf:"",codigoConf:""
+  }));
+  const amostras=JSON.parse(fs.readFileSync(fx,"utf8"));
+  if(!amostras["3842826"]){problemas.push("fixture sem a OC 3842826");}
+  const cent=v=>v==null?null:Math.round(v*100+1e-9);
+  const txt=s=>String(s||"").replace(/\u00a0/g," ");
+  const opt={arred:F.confArredCentPadrao,ignorados:[],rotulos:["RS/BA","RS/RS","BA/BA",null]};
+  const V=(blocos,rf,uf)=>F.confValidar(blocos,rf||refs,uf||"BA","",F.confParseItemBlocoBibi,opt);
+  const NOTA="O pedido escreve MEER em item REDONDO: conferido como MER (elastico redondo).";
+  const blocos=F.confExtrairBlocosBibi(amostras["3842826"]||[]),b1=blocos[0]||"";
+
+  // 1) pedido real 3842826: os 7 itens lidos como MER 2MM (par 100cm, RS/RS 1,88)
+  const c=F.confParseCampos(amostras["3842826"]||[]);
+  eq("3842826 cabecalho",[c.ordem,c.emissao,c.modalidade,c.uf,c.prazoPagamento],["3842826","07/12/2026","RS/RS","BA","60"]);
+  const res=V(blocos,null,c.uf);
+  eq("3842826: MER 2MM proporcional (39/40/42/45/49/49/42cm)",res.map(r=>[r.status,r.refNome,cent(r.esperado),r.medidaLabel]),
+    [["OK","MER 2MM",73,"39cm"],["OK","MER 2MM",75,"40cm"],["OK","MER 2MM",79,"42cm"],["DIVERGENTE","MER 2MM",85,"45cm"],
+     ["DIVERGENTE","MER 2MM",92,"49cm"],["OK","MER 2MM",92,"49cm"],["DIVERGENTE","MER 2MM",79,"42cm"]]);
+  eq("linha PAR (nao a METRO 2MM)",res.map(r=>r.descricao).filter(d=>d!=="(Elast. Redondo 2mm c/ponteira)").length,0);
+  eq("nota no item OK",txt(res[0].motivo),NOTA);
+  eq("nota no DIVERGENTE, depois do preco",txt(res[3].motivo),"O cliente enviou este pedido com o preco errado. Pedido: R$ 0,82 · Tabela vigente: R$ 0,85. "+NOTA);
+
+  // 2) o pedido antigo 3827105 (47cm, 0,92): era NAO_CADASTRADO
+  const r0=V([F.confExtrairBlocosBibi(amostras["3827105"])[0]])[0];
+  eq("3827105 item 1: MER 2MM DIVERGENTE (0,92 x 0,88)",[r0.status,r0.refNome,cent(r0.esperado),txt(r0.motivo).indexOf(NOTA)>=0],["DIVERGENTE","MER 2MM",88,true]);
+
+  // 3) sem o indicio nada muda; indicio abreviado/feminino vale; ARREDONDADO nao
+  let r=V([b1.replace("REDONDO ","")])[0];
+  eq("sem REDONDO: como antes (base MEER sem 2MM)",[r.status,r.refNome,/^A referencia base MEER existe na tabela.*O pedido pede 2MM/.test(r.motivo)],["NAO_CADASTRADO","MEER",true]);
+  eq("REDONDA / REDOND. / ARREDONDADO",["REDONDA","REDOND.","ARREDONDADO"].map(w=>{const x=V([b1.replace("REDONDO",w)])[0];return [x.status,x.refNome];}),
+    [["OK","MER 2MM"],["OK","MER 2MM"],["NAO_CADASTRADO","MEER"]]);
+  // MEER chato (sem REDONDO) continua MEER
+  eq("3842008 (MEER-6MM, sem REDONDO): continua MEER 6MM",V(F.confExtrairBlocosBibi(amostras["3842008"]).slice(0,3),null,"CE").map(x=>[x.status,x.refNome,cent(x.esperado)]),
+    [["DIVERGENTE","MEER 6MM",123],["DIVERGENTE","MEER 6MM",123],["DIVERGENTE","MEER 6MM",123]]);
+
+  // 4) REDONDO com espessura que o MER nao tem: MER (a regra manda), MEER 6MM fica de fora
+  r=V([b1.replace("MEER-2MM","MEER-6MM")])[0];
+  eq("REDONDO MEER-6MM: Nao cadastrado citando o MER",[r.status,r.refNome,txt(r.motivo)],["NAO_CADASTRADO","MER",
+    "O pedido escreve MEER em item REDONDO: lido como MER (elastico redondo). A referencia base MER existe na tabela, mas cadastrada apenas na(s) medida(s) 1MM, 2MM, 3MM. O pedido pede 6MM, que nao esta cadastrada para esta referencia. Verifique se falta cadastrar essa variante; se realmente nao existir, comunique a direcao."]);
+
+  // 5) vale para todo cliente: tabela com "MER" sem espessura no codigo (DAKOTA/ANIGER/DILLY)
+  const sint=[{linha:2,ref:"MER",descricao:"(elast.redondo)",preco:0,dataInicio:"01/01/2025",dataFim:"",obs:"",unidade:"PAR",medidaBase:100,medidaBaseLabel:"100CM",precoRS:0,precoBA:1.88,precoCE:0,precoMG:0,aliasesConf:"",codigoConf:""}];
+  r=V([b1],sint)[0];
+  eq("MER sem espessura no codigo",[r.status,r.refNome,cent(r.esperado),txt(r.motivo)],["OK","MER",73,NOTA]);
+
+  // 6) o que nao muda: coluna Q primeiro; apelido ensinado (texto literal) manda
+  r=V([b1],refs.map(x=>x.ref==="MER 3MM"?Object.assign({},x,{codigoConf:"548998"}):x))[0];
+  eq("coluna Q manda, sem nota",[r.refNome,txt(r.motivo).indexOf(NOTA)>=0],["MER 3MM",false]);
+  r=V([F.confExtrairBlocosBibi(amostras["3827105"])[0]],refs.map(x=>Object.assign({},x,{aliasesConf:x.ref==="MER 2MM"?"539196 1 ATAC ELAST. REDONDO MEER-2MM":""})))[0];
+  eq("apelido antigo da AC1 (com o item 539196) ainda casa no pedido dele",[r.status,r.refNome,cent(r.esperado),/apelido ensinado/.test(r.motivo)],["DIVERGENTE","MER 2MM",88,true]);
+  r=V([b1],refs.map(x=>Object.assign({},x,{aliasesConf:x.ref==="MEER 6MM"?"REDONDO MEER":""})))[0];
+  eq("apelido que contem o codigo vence a regra",[r.refNome,/apelido ensinado \("REDONDO MEER"\)/.test(r.motivo),txt(r.motivo).indexOf(NOTA)>=0],["MEER 6MM",true,false]);
+
+  // 7) card
+  const html=F.confRenderResultados({id:1,campos:{},prazoCadastradoTodos:[],resultados:res.slice(0,1)});
+  eq("card mostra a nota",txt(html).indexOf(NOTA)>=0,true);
+
+  console.log("\n[Codigo escrito errado (MEER redondo = MER)] "+(problemas.length?"❌ "+problemas.length+" falha(s)":"✅ "+nVerif+" verificacoes OK"));
+  problemas.slice(0,12).forEach(p=>console.log("   !",p));
+  corrOk=problemas.length===0;
+})();
+
+process.exit(ok&&ensinarOk&&anigerOk&&anigerPdfOk&&regrasOk&&beiraRioOk&&bibiOk&&dassOk&&codigoOk&&recicOk&&corrOk?0:1);

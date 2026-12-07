@@ -59,6 +59,8 @@ const SCHEMA_CLIENTE = [
 
 5. Informar ao usuário que ele precisa rodar `setup()` ou `migrarSchema()` no Apps Script para aplicar as colunas nas planilhas existentes.
 
+**Atenção — a próxima coluna do schema cairia na O**, ocupada pelo legado `Custo/BA/CE` (e a P por `nov./22`), e a edição de linha grava da A até o fim do schema: declarar O/P sobrescreveria esses dados. Por isso a **coluna Q (código do cliente)** fica **fora** do `SCHEMA_CLIENTE`, em posição fixa (`COL_CODIGO_CONF = 17`) — ver "Coluna Q — código do cliente". Coluna nova que precise ficar fora do alcance da edição de linha segue o mesmo modelo (constante de posição fixa, sem `migrarSchema()`).
+
 ### Como aplicar o schema nas planilhas existentes
 
 O usuário deve abrir o Apps Script e executar uma destas funções:
@@ -105,11 +107,12 @@ Nada além disso é necessário no código para um cliente novo do modelo **por 
 | L      | PrecoMG      | Number  | Não (usa Preco base se vazio/zero) |
 | M      | Peso         | Number  | Não (peso do material, ex: g/m) |
 | N      | PrecoAtivo   | Number  | Não (`1` = preço ativado manualmente por admin; vazio = normal) |
+| Q      | *(código do cliente)* | String | Não — **fora do `SCHEMA_CLIENTE`** (`COL_CODIGO_CONF`); código do item no pedido do cliente, preenchido só pela planilha. Ver "Coluna Q — código do cliente" |
 
 Itens sem Unidade/MedidaBase (legados) são tratados como `metros` com cálculo direto `preco × entrada`.
 Preços por estado são opcionais; quando zero/ausentes, o frontend usa o Preco base.
 
-**Atenção (colunas legadas N/O/P):** as abas antigas importadas trazem cabeçalhos legados `Custo/RS` (N), `Custo/BA/CE` (O) e `nov./22` (P) — e, em DASS/RAMARIM, ainda há **dados** de custo nessas colunas. `migrarSchema()` não sobrescreve cabeçalho ocupado, mas o código lê/escreve **por posição**: N é tratada como `PrecoAtivo` independentemente do texto do cabeçalho (valores legados de custo em N fazem a linha parecer "preço ativado"). O e P estão fora do schema e não são tocadas pelo código; o ideal é mover os custos legados para colunas além do schema (ex.: AA em diante) e renomear N1 para `PrecoAtivo`.
+**Atenção (colunas legadas N/O/P):** as abas antigas importadas trazem cabeçalhos legados `Custo/RS` (N), `Custo/BA/CE` (O) e `nov./22` (P) — e, em DASS/RAMARIM, ainda há **dados** de custo nessas colunas. `migrarSchema()` não sobrescreve cabeçalho ocupado, mas o código lê/escreve **por posição**: N é tratada como `PrecoAtivo` independentemente do texto do cabeçalho (valores legados de custo em N fazem a linha parecer "preço ativado"). O e P estão fora do schema e não são tocadas pelo código; o ideal é mover os custos legados para colunas além do schema (ex.: AA em diante — **não** para a Q, que é o código do cliente, nem para S–V, cujas células da linha 1 são metadados) e renomear N1 para `PrecoAtivo`.
 
 ### Clientes "preço duplo" (origem/destino) — DAKOTA e ANIGER
 
@@ -189,6 +192,37 @@ O fluxo de "ensinar associação" da aba Conferir (ver seção DAKOTA abaixo) pe
 - **AD1 — itens fora da tabela**: tokens de descrição separados por `|`. `getReferencias` retorna `ignoradosConf`; `confValidar` marca como status **`IGNORADO`** (neutro, não sinaliza) qualquer bloco não-casado cujo texto normalizado contenha um token. Escrita: `salvarIgnoradoConf(nomeAba, chave, token)` (admin).
 
 Ambas são criadas sob demanda (`setValue`) — **não** exigem `migrarSchema()`.
+
+### Coluna Q — código do cliente (base de consulta da conferência, fora do SCHEMA_CLIENTE)
+
+Versão 1.4.0. Para casos pontuais em que o pedido não segue padrão, o usuário digita **na planilha**, na coluna **Q** da linha do item, o **código que o próprio cliente usa para o item no pedido**. Decisão do usuário (12/2026): só pela planilha (sem campo no formulário, sem ligação com o painel "ensinar"), **sem aviso novo e sem nada novo no card** — é só uma base de consulta a mais, verificada primeiro.
+
+- **Célula**: um ou mais códigos separados por espaço, `|`, `;`, `,` ou quebra de linha (`confCodigosCelula`). Comparação por `confCodigoNorm`: maiúsculas, só letras/dígitos (`05002.585/1` = `050025851`) e, em código só de dígitos, sem zeros à esquerda (o Sheets converte `006459141` digitado no número `6459141`). Célula do tipo Data é ignorada; Q1 (cabeçalho) também.
+- **Fora do `SCHEMA_CLIENTE`** (`COL_CODIGO_CONF = 17`): o schema só cresce no fim, que cairia na O (legado). Não exige `migrarSchema()`. Nos 7 snapshots de tabela (12/2026) a Q está vazia em todas as abas.
+- **Backend**: `getReferencias` devolve `codigoConf` (texto da célula; número vira texto) em cada linha. A edição de linha grava só A–N — a Q fica como está. `renovarReferencia` copia a Q da linha de origem para a nova vigência (`copyTo`, que leva junto o formato texto). `salvarReferencia` no modo `"atualizar"` copia para a linha nova a Q da linha encerrada mais recente que tiver código. Cadastro novo e `"duplicar"` não preenchem a Q.
+- **Onde está o código em cada formato** (cada parser devolve `item.codigos`):
+
+| Formato | Campo do pedido | Exemplo real |
+|---|---|---|
+| DASS | `<seq> <código> <descrição>` | `1229356` |
+| DILLY | `<código> <seq> PR`, início de uma linha do bloco | `98465`, `203764` |
+| BIBI | 1º número da linha-âncora (`<item> <seq> ...`) | `471949`, `8141` |
+| BEIRA-RIO | `Código <n> -` (o mesmo para todas as cores) | `174711` |
+| RAMARIM | `ATA<n>` | sem amostra no repositório |
+| ANIGER PDF | material de 11 dígitos **e** os 6 do produto (todas as cores) | `29079122563` / `290791` |
+| ANIGER `.edi` | `COD` (11 dígitos) **e** `PROD` (6) | `29443400004` / `294434` |
+| DAKOTA `.dkn`/`.dke` | 9 dígitos depois do campo IPI, antes da quantidade | `006459141` (= `6459141`) |
+| DAKOTA `.htm` | célula COD.CLI., guardada no bloco como `###C:<só letras/dígitos>` | `05002.585/1` |
+
+  No `.htm` o marcador vai sem pontuação porque referências só numéricas da DAKOTA (`250`, `3000/6`) casariam num pedaço do código na leitura normal.
+- **Conferência** (`confValidar`): o índice código → linhas (`confIndiceCodigos`) é montado uma vez por tabela; para cada bloco, `confHitsPorCodigo` procura `item.codigos` **antes** da leitura normal. Casou → as linhas viram candidata(s) e passam pela **mesma** conferência (`avaliar`: unidade, largura, vigência, coluna, proporcional e os avisos de sempre). Não casou → leitura normal, sem mudança.
+  - Entram também as **outras vigências do mesmo item** (`refVarianteKey`): a linha nova de um reajuste feito direto na planilha pode estar sem o código.
+  - Linhas com e sem goma vinculadas ao mesmo código → ficam as do atributo do pedido (mesma preferência da leitura normal).
+  - Mesmo código em **2+ referências** (famílias diferentes) → regra de "item que cita mais de uma referência" (`confCombinarRefs`).
+  - O código **manda** sobre o texto: outra referência citada no texto do item é ignorada, e a espessura no texto (`rxMm`) não é exigida. A largura do pedido continua filtrando as linhas de pares/peças dentro de `avaliar`.
+  - Não gera aviso de apelido (`viaAlias` não é setado). Consequência: código errado na Q prende o item à linha errada sem aviso — aparece só como `DIVERGENTE` contra o preço dessa linha.
+- **Achado real (BEIRA-RIO, pedido 14146396)**: com `174711` na Q da linha `M41565`, os 3 itens `GORGURAO REF.MFGP 7MM` são identificados, mas saem `VENCIDO` — a linha começa em 15/09/2026 e o pedido é de 08/09/2026 (BEIRA-RIO confere pela data do pedido). Com a data de hoje, OK.
+- **Validação**: seção `[Codigo do cliente (coluna Q)]` do `amostras/verifica_index.js` (33 verificações: extração em cada formato, normalização, BEIRA-RIO e DASS reais, nova vigência sem código, código em 2 referências, goma, ANIGER produto, `.dkn` sem zeros, `.htm` com/sem Q, card sem texto novo) e seção 6 do `amostras/verifica_datas.js` (leitura, edição, renovar, atualizar preço).
 
 ---
 
@@ -281,7 +315,7 @@ Helpers no topo do `Codigo.gs` (bloco "DATAS"):
 - **Limitação:** a assinatura só prova a última gravação — a correção devolve **1 dia**. Linha salva N vezes recuou N dias: o relatório avisa quando a referência aparece gravada mais de uma vez no LOG (`gravada N vezes pelo app`), para conferir à mão. Linha cuja correção deixaria Fim antes do Início é pulada e listada. Com fusos de script e planilha diferentes, `corrigir` recusa.
 - Editar uma linha deslocada **antes** do reparo regrava o dia errado já ao meio-dia (perde a assinatura) — por isso rodar logo após publicar.
 
-**Validação:** `node amostras/verifica_datas.js` carrega o `Codigo.gs` real com uma planilha simulada em `America/Sao_Paulo` (52 verificações: cadastrar + editar 3× mantém a data, "Atualizar preço" deixa Fim na véspera, conflito no mesmo dia, reparo só nas células com a assinatura, idempotência, fusos diferentes). Rodado contra o `Codigo.gs` da 1.1.1, reproduz o recuo (06/04 → 05/04 → 04/04 → 03/04).
+**Validação:** `node amostras/verifica_datas.js` carrega o `Codigo.gs` real com uma planilha simulada em `America/Sao_Paulo` (64 verificações: cadastrar + editar 3× mantém a data, "Atualizar preço" deixa Fim na véspera, conflito no mesmo dia, reparo só nas células com a assinatura, idempotência, fusos diferentes; e a coluna Q — ver "Coluna Q — código do cliente"). Rodado contra o `Codigo.gs` da 1.1.1, reproduz o recuo (06/04 → 05/04 → 04/04 → 03/04).
 
 ---
 
@@ -370,7 +404,7 @@ A Dakota manda os pedidos como **arquivos-texto**, não PDF. A aba Conferir acei
 
 **Dois subformatos** (`item.formato`):
 - **`DAKOTA_FIXO`** (`.dkn`/`.dke`) — largura fixa, **uma linha = um item**. `confDakotaLerFixo` filtra as linhas de item (contêm `Arquivo XML` + `(PR|MT)\d{17}R$`); a própria linha crua é o "bloco" (a descrição `ATACADOR/FITA … <código> …` está nela, então `confRefRegex` casa direto). `confParseItemBlocoDakotaFixo` extrai: unidade `PR`/`MT`, preço (`\d{17}` após a unidade, **÷100** = centavos implícitos), qtd (`\d{9}` antes, ÷1000), tamanho `NNcm` e largura `mm` (ignorando a ponteira `PONT.20MM`).
-- **`DAKOTA_HTM`** (`.htm`) — "Ordem de Compra" em HTML. `confDakotaLerHtm` extrai cabeçalho do texto sem tags e os itens percorrendo `<tr>` com 7 células (a **descrição** é a célula com `font size=1`; qtd/uni/prc são as 3 células seguintes). Números do htm usam **ponto decimal** (`0.67`) → `confPUS` (não `pBR`, que trata `.` como milhar). Cada item vira um bloco `"<descrição>  ###U:<uni> ###P:<preço> ###Q:<qtd>"`; `confParseItemBlocoDakotaHtm` lê os marcadores `###` e a descrição (onde `confRefRegex` casa). Ao exibir "Ver trecho do pedido"/descrição do card, os marcadores `###…` são removidos.
+- **`DAKOTA_HTM`** (`.htm`) — "Ordem de Compra" em HTML. `confDakotaLerHtm` extrai cabeçalho do texto sem tags e os itens percorrendo `<tr>` com 7 células (a **descrição** é a célula com `font size=1`; qtd/uni/prc são as 3 células seguintes). Números do htm usam **ponto decimal** (`0.67`) → `confPUS` (não `pBR`, que trata `.` como milhar). Cada item vira um bloco `"<descrição>  ###U:<uni> ###P:<preço> ###Q:<qtd>"` (+ ` ###C:<código do cliente>` quando há COD.CLI. — ver "Coluna Q"); `confParseItemBlocoDakotaHtm` lê os marcadores `###` e a descrição (onde `confRefRegex` casa). Ao exibir "Ver trecho do pedido"/descrição do card, os marcadores `###…` são removidos.
 
 **Modalidade origem→destino (RS/RS · RS/CE · CE/CE) por CNPJ** — o ponto central deste cliente:
 - **Fornecedor Marfim** (origem): `93825230000170` = **RS** · `19542918000190` = **CE** (`CONF_MARFIM_CNPJ` — compartilhado com a ANIGER, é o CNPJ da própria Marfim).
@@ -449,7 +483,7 @@ Sequência <n>
 ```
 - **Detecção**: `confIsBeiraRio` — cabeçalho `CALCADOS BEIRA RIO`. Ordem em `confParseCampos`/`confExecutarAnalise`: RAMARIM → DILLY → ANIGER/MELBROS → **BEIRA_RIO** → DASS (default).
 - **Cabeçalho**: nº OC (`Número OC: <n>`), emissão (`DATA DE EMISSÃO: DD/MM/YYYY`), UF = filial Marfim fornecedora (mesmo padrão `MARFIM.../UF` do DASS/RAMARIM — nas amostras sempre `MARFIM TEXTIL RS LTDA` / `CAMPO BOM/RS` → RS). **Prazo de pagamento**: `COND. PAGTO: 007` é um código numérico de largura fixa do ERP da Beira Rio — **calibrado contra o cadastro real** (célula S1 = `"7 dias"`): o código É o próprio número de dias com zeros à esquerda (`007` → `7`), mesmo padrão já usado no campo de prazo do `.dkn`/`.edi` (3 dígitos fixos após `R$`). Extraído via `parseInt`, sem a exigência de sufixo `"dias"` (diferente da RAMARIM).
-- **Referência Marfim**: embutida na descrição do `Código` como `REF.<código>` ou `REF <código>` (sem separador fixo) — o `confRefRegex` já casa isso sem ajuste (o `.`/espaço entre `REF` e o código já é tolerado pelo `[^A-Z0-9]` da âncora). **Atenção**: nem toda descrição usa o código Marfim cadastrado — `174711 - GORGURAO REF.MFGP 7MM` não casa com nada por padrão (a referência real é `M41565`, mesma espessura 7MM e mesmo preço 0,68 — confirmado no cadastro), e cai em `NAO_CADASTRADO` até o admin ensinar o apelido `MFGP→M41565` pelo fluxo padrão (célula AC1). **Não é bug** — é o mesmo caso já coberto pelo mecanismo de "ensinar associação" usado em RAMARIM/ANIGER.
+- **Referência Marfim**: embutida na descrição do `Código` como `REF.<código>` ou `REF <código>` (sem separador fixo) — o `confRefRegex` já casa isso sem ajuste (o `.`/espaço entre `REF` e o código já é tolerado pelo `[^A-Z0-9]` da âncora). **Atenção**: nem toda descrição usa o código Marfim cadastrado — `174711 - GORGURAO REF.MFGP 7MM` não casa com nada por padrão (a referência real é `M41565`, mesma espessura 7MM e mesmo preço 0,68 — confirmado no cadastro), e cai em `NAO_CADASTRADO` até o admin ensinar o apelido `MFGP→M41565` pelo fluxo padrão (célula AC1) ou digitar `174711` na coluna Q da linha `M41565` (ver "Coluna Q — código do cliente"). **Não é bug** — é o mesmo caso já coberto pelo mecanismo de "ensinar associação" usado em RAMARIM/ANIGER.
 - **Tamanho**: o campo `Tamanho` do bloco (`0`/`1`/`2`) diz qual medida usar — `0` = item vendido por metro, mm direto da descrição (ex.: `M21189 10MM`), preço direto sem cálculo; `1`/`2` = par, cm embutido na mesma descrição em um de dois formatos vistos: `T1-NN A MM =CMcm` (elásticos, ex. `T1-33 A 36 =70CM / T2- 37 A 40=80CM`) ou `TAM.1(NNaMM)CMcm` (atacadores, ex. `TAM.1(37AO40)120CM / TAM.2 (41AO44)130CM BRS`) — `confParseItemBlocoBeiraRio` cobre os dois. Ao extrair mm (Tamanho 0), ignora a ponteira (`C/PONTEIRA 15MM`) — mesmo cuidado já usado na ANIGER.
 - **Caso raro — duas remessas, preço único**: quando T1 e T2 do mesmo item saem com o **mesmo preço**, o pedido junta as duas remessas numa única linha de dados com `Tamanho 1 2` (ex.: Código 206250, 35cm+40cm a 0,53). Em vez de adivinhar qual medida usar, `confExtrairBlocosBeiraRio` gera **um bloco por tamanho**, cada um conferido contra o cadastro independentemente.
 - **Cálculo**: par usa o proporcional padrão `(cm/MedidaBase)×PrecoUF` a partir de uma única linha cadastrada por referência (ex.: `M21192` cadastrado só a 100cm/R$1,18 cobre T1/T2 de vários "Código" diferentes por proporção — `M6034` a 100cm/R$1,08 idem); metro usa preço direto.

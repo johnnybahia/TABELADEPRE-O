@@ -642,4 +642,134 @@ let dassOk=false;
   dassOk=problemas.length===0;
 })();
 
-process.exit(ok&&ensinarOk&&anigerOk&&anigerPdfOk&&regrasOk&&beiraRioOk&&bibiOk&&dassOk?0:1);
+// ===== codigo do cliente (coluna Q): base de consulta procurada PRIMEIRO =====
+// O codigo que o cliente usa no pedido (campo proprio de cada formato) e digitado
+// pelo usuario na coluna Q da linha da tabela — casos pontuais, pedido sem padrao.
+// Casou → a mesma conferencia de sempre sobre as linhas vinculadas, sem aviso nem
+// nada novo no card; nao casou → leitura normal. Sem codigo na tabela nada muda
+// (todas as secoes acima rodam sem codigoConf).
+let codigoOk=false;
+(function(){
+  const problemas=[];let nVerif=0;
+  const eq=(nome,obtido,esperado)=>{nVerif++;if(JSON.stringify(obtido)!==JSON.stringify(esperado))problemas.push(nome+": "+JSON.stringify(obtido)+" != "+JSON.stringify(esperado));};
+  ["confCodigoNorm","confCodigosCelula","confIndiceCodigos","confHitsPorCodigo","confParseItemBlocoRamarim"].forEach(fn=>{if(typeof F[fn]!=="function")problemas.push("funcao ausente: "+fn);});
+  if(problemas.length){console.log("\n[Codigo do cliente] ❌",problemas.join("; "));return;}
+  const ld=n=>JSON.parse(fs.readFileSync(path.join(DIR,n),"utf8"));
+  const pBRcel=v=>pBR(String(v==null?"":v).replace(/R\$/gi,"").trim());
+  const dia=s=>{const m=String(s||"").match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);return m?m[1].padStart(2,"0")+"/"+m[2].padStart(2,"0")+"/"+m[3]:"";};
+  const lerRefs=p=>parseCSV(fs.readFileSync(path.join(ROOT,p),"utf8")).slice(1).filter(r=>r[0]&&r[0].trim()).map((r,i)=>({
+    linha:i+2,ref:(r[0]||"").trim(),descricao:(r[1]||"").trim(),preco:pBRcel(r[2]),
+    dataInicio:dia(r[3]),dataFim:dia(r[4])||"Sem vencimento",obs:(r[5]||"").trim(),
+    unidade:(r[6]||"metros").trim(),medidaBase:pBRcel(r[7]),medidaBaseLabel:(r[7]||"").trim(),
+    precoRS:pBRcel(r[8]),precoBA:pBRcel(r[9]),precoCE:pBRcel(r[10]),precoMG:pBRcel(r[11]),precoAtivo:pBRcel(r[13])>0,aliasesConf:"",codigoConf:""
+  }));
+  const comQ=(refs,mapa)=>refs.map(r=>mapa[r.linha]!==undefined?Object.assign({},r,{codigoConf:mapa[r.linha]}):r);
+  const resumo=o=>o.map(r=>[r.status,r.refNome,r.esperado==null?null:Math.round(r.esperado*100+1e-9),r.motivo]);
+  const linhaQ=(o)=>Object.assign({linha:2,ref:"",descricao:"teste",preco:0,dataInicio:"01/01/2026",dataFim:"Sem vencimento",obs:"",unidade:"PAR",medidaBase:100,medidaBaseLabel:"100cm",precoRS:0,precoBA:0,precoCE:0,precoMG:0,precoAtivo:false,aliasesConf:"",codigoConf:""},o);
+  // bloco sintetico no layout DASS: "<seq> <codigo> <descricao>" + linha Quantidade
+  const blocoDass=(cod,desc,preco,cm)=>"1 "+cod+" "+desc+" PAR PAR 54074200 21/10/2026 "+preco+" 0,00 "+preco+" X 1\nQuantidade: | "+cm+"/10 | Vlr.desc: 0,0000 Vlr.desp: 0,0000 Qtde total: 10,0000 Vlr. total: "+(10*parseFloat(preco.replace(",","."))).toFixed(4).replace(".",",");
+
+  // 1) codigo lido do campo proprio de cada formato (amostras reais)
+  const dass=ld("dass_pdf_linhas.json")["16200530.pdf"],bDass=F.confExtrairBlocos(dass);
+  eq("DASS: coluna Codigo",bDass.map(b=>F.confParseItemBloco(b).codigos),[["1229356"],["1229356"],["1229330"],["1229330"]]);
+  eq("DASS: seq continua igual",bDass.map(b=>F.confParseItemBloco(b).seq),[1,2,3,4]);
+  const dilly=ld("dilly_pdf_linhas.json");
+  eq("DILLY: <codigo> <seq> (linha-ancora ou seguinte)",Object.keys(dilly).map(k=>F.confExtrairBlocosDilly(dilly[k]).map(b=>F.confParseItemBlocoDilly(b).codigos[0])),
+    [["98465","108800","108801"],["203764","203764","203764","203764"],["196599","196599","196599"],["63735"]]);
+  const bibi=ld("bibi_pdf_linhas.json");
+  eq("BIBI: <item> da linha-ancora",F.confExtrairBlocosBibi(bibi["3827105"]).map(b=>F.confParseItemBlocoBibi(b).codigos[0]),["539196","541602","8141","526966"]);
+  const beira=ld("beira_rio_pdf_linhas.json"),nomesBeira=Object.keys(beira);
+  eq("BEIRA-RIO: Codigo NNNNNN",F.confExtrairBlocosBeiraRio(beira[nomesBeira[0]]).map(b=>F.confParseItemBlocoBeiraRio(b).codigos[0]),["174711","174711","174711","208382","208382"]);
+  eq("ANIGER PDF: material + produto",F.confExtrairBlocosAnigerPdf(ld("aniger_pdf_linhas.json")["20109721.pdf"]).map(b=>F.confParseItemBlocoAnigerPdf(b).codigos),
+    [["29079122563","290791"],["29443322563","294433"],["29443422563","294434"]]);
+  eq("ANIGER .edi: COD + PROD",F.confAnigerLerEdi(fs.readFileSync(path.join(ROOT,"20118480__CEARA.edi"),"latin1")).blocos.map(b=>F.confParseItemBlocoAnigerEdi(b).codigos),[["29443400004","294434"]]);
+  const htm=F.confDakotaLerHtm(fs.readFileSync(path.join(ROOT,"oc86488ddkn.htm"),"latin1"));
+  eq("DAKOTA .htm: COD.CLI. so letras/digitos",htm.blocos.map(b=>F.confParseItemBlocoDakotaHtm(b).codigos),[["050025851"]]);
+  eq("DAKOTA .htm: marcador fora do trecho exibido",F.confDescBloco(htm.blocos[0]),"FITA FT 726 MARFIM 114 10MM (MFP) (D3052 CD)");
+  const dkn=F.confDakotaLerFixo(fs.readFileSync(path.join(ROOT,"1 - JHONY 1.dkn"),"latin1"));
+  eq("DAKOTA .dkn: 9 digitos apos o IPI",dkn.blocos.map(b=>F.confParseItemBlocoDakotaFixo(b).codigos[0]),["006459141","006459258","027709208","027709244"]);
+  let totDkn=0,semDkn=0;
+  fs.readdirSync(ROOT).filter(f=>/\.(dkn|dke)$/i.test(f)).forEach(f=>F.confDakotaLerFixo(fs.readFileSync(path.join(ROOT,f),"latin1")).blocos.forEach(b=>{totDkn++;if(!/^\d{9}$/.test((F.confParseItemBlocoDakotaFixo(b).codigos||[])[0]||""))semDkn++;}));
+  eq("DAKOTA .dkn/.dke: todos os 122 itens com codigo",[totDkn,semDkn],[122,0]);
+  eq("RAMARIM: ATAxxxxxxx",F.confParseItemBlocoRamarim("1 ATA0012345 CADARCO M1308 100CM 10/10/2026 100 PR 1,23 123,00").codigos,["ATA0012345"]);
+
+  // 2) comparacao: so letras/digitos, sem zeros a esquerda; varios por celula
+  eq("norm",["05002.585/1","006459141","ata0012345",1229356,""].map(F.confCodigoNorm),["50025851","6459141","ATA0012345","1229356",""]);
+  eq("celula com varios codigos",F.confCodigosCelula(" 471949 | 471987;1229356, ATA0012345\n006459141 "),["471949","471987","1229356","ATA0012345","6459141"]);
+  eq("celula vazia",[F.confCodigosCelula(""),F.confCodigosCelula(null)],[[],[]]);
+
+  // 3) BEIRA-RIO real: "174711 - GORGURAO REF.MFGP 7MM" nao casa por texto (a
+  // referencia certa e M41565, linha 9). Com 174711 na Q → identificado e
+  // conferido como qualquer item: a linha M41565 comeca em 15/09/2026 e o pedido e
+  // de 08/09/2026 → VENCIDO (a BEIRA-RIO confere pela data do pedido), com o
+  // motivo padrao. Os outros 53 itens ficam exatamente iguais.
+  const refsBR=lerRefs("tabela de preços - BEIRA-RIO CLIENTE.csv"),refsBRQ=comQ(refsBR,{9:"174711"});
+  let difOutros=0,viraram=[];const cntQ={};
+  for(const nome of nomesBeira){
+    const l=beira[nome],c=F.confParseCampos(l),b=F.confExtrairBlocosBeiraRio(l);
+    const sem=F.confValidar(b,refsBR,c.uf||"RS",c.emissao,F.confParseItemBlocoBeiraRio),com=F.confValidar(b,refsBRQ,c.uf||"RS",c.emissao,F.confParseItemBlocoBeiraRio);
+    com.forEach((r,i)=>{cntQ[r.status]=(cntQ[r.status]||0)+1;
+      if(sem[i].status==="NAO_CADASTRADO")viraram.push([r.status,r.refNome,Math.round(r.esperado*100),r.motivo]);
+      else if(JSON.stringify(resumo([sem[i]]))!==JSON.stringify(resumo([r])))difOutros++;});
+  }
+  const vencBR="Preco sem vigencia na data 08/09/2026. Ultima tabela: 15/09/2026 → Sem vencimento.";
+  eq("BEIRA-RIO: os 3 MFGP identificados pela Q, motivo padrao",viraram,[["VENCIDO","M41565",68,vencBR],["VENCIDO","M41565",68,vencBR],["VENCIDO","M41565",68,vencBR]]);
+  eq("BEIRA-RIO: demais itens identicos",difOutros,0);
+  eq("BEIRA-RIO: totais",cntQ,{VENCIDO:3,OK:47,DIVERGENTE:6});
+
+  // 4) o codigo vem PRIMEIRO: DASS 1229356 (texto M13741) vinculado na Q a M21020 6mm
+  // → conferido pela M21020 6mm (vigencia mais nova, 0,66 BA; 130cm = 0,858 e
+  // 140cm = 0,924)
+  const refsD=lerRefs("tabela de preços - DASS CLIENTE.csv"),cD=F.confParseCampos(dass);
+  const semD=F.confValidar(bDass,refsD,cD.uf,cD.emissao,null),comD=F.confValidar(bDass,comQ(refsD,{339:"1229356"}),cD.uf,cD.emissao,null);
+  eq("DASS sem Q: leitura normal",semD.map(r=>[r.status,r.refNome]),[["OK","M13741"],["OK","M13741"],["OK","M18006"],["OK","M18006"]]);
+  eq("DASS com Q: codigo manda, conferencia igual",resumo(comD).slice(0,2).map(r=>r.slice(0,3)),[["DIVERGENTE","M21020 6mm",86],["DIVERGENTE","M21020 6mm",92]]);
+  eq("DASS com Q: motivo padrao, sem aviso novo",/^O cliente enviou este pedido com o preco errado\. Pedido: R\$\s0,91 · Tabela vigente: R\$\s0,86\.$/.test(String(comD[0].motivo).replace(/ /g," ")),true);
+  eq("DASS com Q: item de outro codigo igual",resumo(comD).slice(2),resumo(semD).slice(2));
+
+  // 5) reajuste sem o codigo na linha nova: entram as outras vigencias do mesmo
+  // item (Referencia + MedidaBase + Descricao) → preco atual, nao "vencido"
+  const ant=linhaQ({linha:2,ref:"XQ100",precoBA:1.00,dataInicio:"01/01/2025",dataFim:"31/12/2025",codigoConf:"7770001"});
+  const nov=linhaQ({linha:3,ref:"XQ100",precoBA:1.10,dataInicio:"01/01/2026"});
+  let r=F.confValidar([blocoDass("7770001","CADARCO SEM PADRAO","1,1000","100")],[ant,nov],"BA","25/11/2026",null)[0];
+  eq("vigencia nova sem codigo",[r.status,r.refNome,r.esperado,r.vigencia,r.motivo],["OK","XQ100",1.1,"01/01/2026 → Sem vencimento",""]);
+  r=F.confValidar([blocoDass("7770001","CADARCO SEM PADRAO","1,1000","100")],[Object.assign({},ant,{codigoConf:""}),nov],"BA","25/11/2026",null)[0];
+  eq("sem a Q: leitura normal (nao identifica)",r.status,"NAO_CADASTRADO");
+  r=F.confValidar([blocoDass("7770009","CADARCO XQ100","1,1000","100")],[ant,nov],"BA","25/11/2026",null)[0];
+  eq("codigo do pedido fora da Q: leitura normal",[r.status,r.refNome],["OK","XQ100"]);
+
+  // 6) mesmo codigo em 2 referencias → regra de varias referencias que ja existe
+  const a2=linhaQ({linha:2,ref:"AQ100",precoBA:1.00,codigoConf:"7770002"}),b2=linhaQ({linha:3,ref:"BQ200",precoBA:1.10,codigoConf:"7770002"});
+  r=F.confValidar([blocoDass("7770002","CADARCO","1,1000","100")],[a2,b2],"BA","25/11/2026",null)[0];
+  eq("codigo em 2 referencias",[r.status,r.refNome,r.multiRef],["OK","BQ200",true]);
+
+  // 7) goma: linhas com e sem goma no mesmo codigo → as do atributo do pedido
+  const g1=linhaQ({linha:2,ref:"GQ100 C/GOMA",precoBA:1.00,codigoConf:"7770003"}),g2=linhaQ({linha:3,ref:"GQ100",precoBA:0.90,codigoConf:"7770003"});
+  r=F.confValidar([blocoDass("7770003","CADARCO","0,9000","100")],[g1,g2],"BA","25/11/2026",null)[0];
+  eq("goma: pedido sem goma",[r.status,r.refNome,r.motivo],["OK","GQ100",""]);
+  r=F.confValidar([blocoDass("7770003","CADARCO C/GOMA","1,0000","100")],[g1,g2],"BA","25/11/2026",null)[0];
+  eq("goma: pedido com goma",[r.status,r.refNome,r.motivo],["OK","GQ100 C/GOMA",""]);
+
+  // 8) outros formatos: produto ANIGER (6 digitos), zeros a esquerda (.dkn), .htm
+  const anB=F.confExtrairBlocosAnigerPdf(ld("aniger_pdf_linhas.json")["20109721.pdf"]).slice(0,1);
+  const zq=q=>[linhaQ({ref:"ZQ999",precoCE:0.89,codigoConf:q})];
+  const anR=q=>F.confValidar(anB,zq(q),"CE","",F.confParseItemBlocoAnigerPdf,{arred:F.confArredCentPadrao,ignorados:[],duplo:true})[0];
+  eq("ANIGER: codigo completo e so o produto",[anR("29079122563").refNome,anR("290791").refNome,anR("29079122564").status],["ZQ999","ZQ999","NAO_CADASTRADO"]);
+  r=F.confValidar(dkn.blocos.slice(0,1),[linhaQ({ref:"DQ100",precoRS:0.75,codigoConf:"6459141"})],dkn.campos.uf,"",F.confParseItemBlocoDakotaFixo,{arred:F.confArredCentPadrao,ignorados:[],duplo:true})[0];
+  eq("DAKOTA .dkn: zeros a esquerda perdidos no Sheets",[r.status,r.refNome],["OK","DQ100"]);
+  r=F.confValidar(htm.blocos,[linhaQ({ref:"HQ100",unidade:"METRO",medidaBase:10,medidaBaseLabel:"10mm",precoCE:0.67,codigoConf:"05002.585/1"})],htm.campos.uf,"",F.confParseItemBlocoDakotaHtm,{arred:F.confArredCentPadrao,ignorados:[],duplo:true})[0];
+  eq("DAKOTA .htm: COD.CLI. com pontuacao",[r.status,r.refNome],["OK","HQ100"]);
+  const refsK=lerRefs("tabela de preços - DAKOTA CLIENTE (1).csv");
+  eq("DAKOTA .htm sem Q: igual a antes",resumo(F.confValidar(htm.blocos,refsK,htm.campos.uf,"",F.confParseItemBlocoDakotaHtm,{arred:F.confArredCentPadrao,ignorados:[],duplo:true})).map(x=>x.slice(0,2)),[["SEM_PRECO","MFP"]]);
+
+  // 9) card: nada novo no HTML (mesmo card de um item identificado pela leitura)
+  const okQ=F.confValidar(F.confExtrairBlocosBeiraRio(beira[nomesBeira[0]]).slice(0,1),refsBRQ,"RS","",F.confParseItemBlocoBeiraRio);
+  const htmlCard=F.confRenderResultados({id:1,campos:{},prazoCadastradoTodos:[],resultados:okQ});
+  eq("card sem nada novo",[/OK/.test(htmlCard),/coluna Q|codigo do cliente|Cod\. cliente/i.test(htmlCard)],[true,false]);
+
+  console.log("\n[Codigo do cliente (coluna Q)] "+(problemas.length?"❌ "+problemas.length+" falha(s)":"✅ "+nVerif+" verificacoes OK"));
+  problemas.slice(0,12).forEach(p=>console.log("   !",p));
+  codigoOk=problemas.length===0;
+})();
+
+process.exit(ok&&ensinarOk&&anigerOk&&anigerPdfOk&&regrasOk&&beiraRioOk&&bibiOk&&dassOk&&codigoOk?0:1);

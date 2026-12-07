@@ -2,8 +2,8 @@
 // TABELA DE PREÇOS MARFIM — Google Apps Script Backend
 // ============================================================
 
-const VERSAO = "1.3.0";
-const VERSAO_DATA = "02/12/2026";
+const VERSAO = "1.4.0";
+const VERSAO_DATA = "07/12/2026";
 const SHEET_ID = SpreadsheetApp.getActiveSpreadsheet().getId();
 const SUFIXO_CLIENTE = " CLIENTE";
 const ABA_VENDEDORES = "VENDEDORES";
@@ -31,8 +31,24 @@ const SCHEMA_CLIENTE = [
   { nome: "PrecoMG",     largura: 100 },
   { nome: "Peso",        largura: 100 },
   { nome: "PrecoAtivo",  largura: 100 }, // 1 = preço ativado manualmente por admin (botão "Ativar preço"); vazio = normal
-  // → próximas colunas aqui
+  // → próximas colunas aqui (ATENÇÃO: a próxima cairia na O, ocupada pelo legado
+  //   "Custo/BA/CE"; P = "nov./22"; Q = código do cliente, ver COL_CODIGO_CONF)
 ];
+
+// ============================================================
+// CÓDIGO DO CLIENTE (coluna Q) — base de consulta da conferência de pedidos
+// O código que o próprio cliente usa para o item no pedido (ex.: DASS "1229356",
+// BEIRA-RIO "174711", DAKOTA "05002.585/1"), digitado na planilha ao lado da linha
+// da tabela — um ou mais por célula, separados por espaço, "|", ";" ou ",". Na
+// aba Conferir o item é procurado primeiro por esse código; sem código casado,
+// segue a leitura normal do pedido. Uso pontual, só pela planilha (sem campo
+// na interface).
+// FORA do SCHEMA_CLIENTE: o schema só cresce no fim, e o fim é a O (legado
+// "Custo/BA/CE"); declarar O e P faria a edição de linha (que grava da A ao fim
+// do schema) sobrescrever as duas. Lida e gravada só por esta posição; a edição
+// de linha (A–N) não toca a Q. Não exige migrarSchema(); Q1 é ignorada.
+// ============================================================
+const COL_CODIGO_CONF = 17; // Q
 
 // ============================================================
 // CLIENTES COM PREÇO POR ORIGEM/DESTINO ("preço duplo")
@@ -341,6 +357,11 @@ function _getReferencias(nomeAba, busca, vendedorId) {
     for (let i = 1; i < dados.length; i++) {
       const [ref, descricao, preco, dataInicio, dataFim, obs, unidade, medidaBase, precoRS, precoBA, precoCE, precoMG, peso, precoAtivo] = dados[i];
       if (!ref) continue;
+      // Código do cliente (coluna Q, fora do SCHEMA_CLIENTE — ver COL_CODIGO_CONF).
+      // Número (Sheets converte "1229356") vira texto; data (célula mal digitada)
+      // fica de fora — o texto dela geraria códigos sem sentido.
+      const codigoCel = dados[i][COL_CODIGO_CONF - 1];
+      const codigoConf = (codigoCel == null || codigoCel instanceof Date) ? "" : String(codigoCel).trim();
 
       const refStr = String(ref).toUpperCase();
       const buscaStr = String(busca || "").toUpperCase().trim();
@@ -374,6 +395,7 @@ function _getReferencias(nomeAba, busca, vendedorId) {
         peso: String(peso == null ? "" : peso).trim(),
         precoAtivo: pN(precoAtivo) > 0,
         aliasesConf: (aliasMap[String(ref).trim().toUpperCase()] || []).join("|"), // apelidos aprendidos (aba Conferir), anexados por código
+        codigoConf, // código do cliente (coluna Q) — a aba Conferir procura o item por ele primeiro
         vigente
       });
     }
@@ -592,7 +614,8 @@ function salvarReferencia(nomeAba, dados, token, linhaEdicao, modoConflito) {
           obs: String(rObs || ""),
           dataInicio: fmtData(rInicio, ""),
           dataFim: fmtData(rFim, "Sem vencimento"),
-          _inicioNum: _diaNum(rInicio)
+          _inicioNum: _diaNum(rInicio),
+          _codigo: todasLinhas[i][COL_CODIGO_CONF - 1] // código do cliente (coluna Q)
         });
       }
     }
@@ -652,9 +675,21 @@ function salvarReferencia(nomeAba, dados, token, linhaEdicao, modoConflito) {
     } else {
       aba.appendRow(linha);
     }
+    const linhaGravada = linhaEdicao || aba.getLastRow();
     // Formato de data em DataInicio/DataFim (sem ele a linha nova aparecia como
     // "24/11/2026 21:00:00" e, agora, mostraria a hora do meio-dia).
-    aba.getRange(linhaEdicao || aba.getLastRow(), 4, 1, 2).setNumberFormat("dd/MM/yyyy");
+    aba.getRange(linhaGravada, 4, 1, 2).setNumberFormat("dd/MM/yyyy");
+
+    // Código do cliente (coluna Q): a linha nova do "Atualizar preço" herda o da
+    // vigência encerrada mais recente que tiver — é o mesmo item (Referencia +
+    // MedidaBase + Descricao). copyTo leva também o formato (texto preserva zeros
+    // à esquerda). Na edição a Q nem é tocada (a linha gravada vai só de A a N).
+    if (!linhaEdicao && modoConflito === "atualizar" && conflitos.length) {
+      const comCodigo = conflitos
+        .filter(c => c._codigo != null && !(c._codigo instanceof Date) && String(c._codigo).trim() !== "")
+        .sort((a, b) => (b._inicioNum || 0) - (a._inicioNum || 0))[0];
+      if (comCodigo) aba.getRange(comCodigo.linha, COL_CODIGO_CONF).copyTo(aba.getRange(linhaGravada, COL_CODIGO_CONF));
+    }
 
     // Item repetido deliberado: marca também as linhas conflitantes, para que o
     // preço antigo continue ativo mesmo com a linha nova tendo data mais recente.
@@ -698,9 +733,10 @@ function renovarReferencia(nomeAba, linhaOrigem, dados, token) {
     if (novaDataFim && _diaNum(novaDataFim) < _diaNum(novaDataInicio))
       return { ok: false, erro: "Data de fim não pode ser anterior à data de início." };
 
-    // Lê a linha existente para copiar dados base
+    // Lê a linha existente para copiar dados base (até a coluna Q, para saber se
+    // há código do cliente a copiar — ver COL_CODIGO_CONF)
     const linha = Number(linhaOrigem);
-    const rowData = aba.getRange(linha, 1, 1, SCHEMA_CLIENTE.length).getValues()[0];
+    const rowData = aba.getRange(linha, 1, 1, Math.min(COL_CODIGO_CONF, aba.getMaxColumns())).getValues()[0];
 
     // Fecha período atual: DataFim = novaDataInicio − 1 dia
     const dataFimAntiga = _diaAnterior(novaDataInicio);
@@ -729,6 +765,10 @@ function renovarReferencia(nomeAba, linhaOrigem, dados, token) {
     aba.appendRow(novaLinha);
     const ultimaLinha = aba.getLastRow();
     aba.getRange(ultimaLinha, 4, 1, 2).setNumberFormat("dd/MM/yyyy");
+    // Código do cliente (coluna Q) acompanha o item na nova vigência. copyTo leva
+    // também o formato (texto preserva zeros à esquerda).
+    if (String(rowData[COL_CODIGO_CONF - 1] == null ? "" : rowData[COL_CODIGO_CONF - 1]).trim() !== "")
+      aba.getRange(linha, COL_CODIGO_CONF).copyTo(aba.getRange(ultimaLinha, COL_CODIGO_CONF));
 
     _log(vendedorId, "RENOVAR", `${nomeAba} | ${rowData[0]} | L${linha}→L${ultimaLinha}`);
     return { ok: true };

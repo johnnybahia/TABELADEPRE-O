@@ -1003,6 +1003,18 @@ function confReciclagens(familias,rel,candsPorFam,bloco,blocoGoma,medidaPdf){
     })[0];
   });
 }
+// Codigo escrito errado pelo cliente, corrigido so quando o texto do item confirma o
+// produto — achado real BIBI (pedido 3842826, 12/2026): "ATAC ELAST. REDONDO
+// MEER-2MM". MEER e o elastico chato de tear (6 a 40mm, so na tabela BIBI); o
+// redondo e o MER (ali, MER 2MM par de 100cm). Decisao do usuario: item REDONDO que
+// cita MEER e o MER. Com o indicio no item, as linhas do codigo da tabela casam pelo
+// codigo escrito (mesma espessura) e a familia do codigo escrito sai da disputa (ver
+// confValidar); sem o indicio, nada muda. Um caso novo = uma linha nesta lista.
+var CONF_CODIGO_CORRIGIDO=[
+  {escrito:"MEER",tabela:"MER",indicio:/\bREDOND/i,rotulo:"REDONDO",produto:"elastico redondo"}
+];
+// Nota do card quando a regra foi usada (verbo: "conferido" ou "lido").
+function confNotaCorrecao(rg,verbo){return "O pedido escreve "+rg.escrito+" em item "+rg.rotulo+": "+verbo+" como "+rg.tabela+" ("+rg.produto+").";}
 // Extrai a largura em MM mencionada na Descricao/Observacoes de um item de
 // pares/pecas, para corrigir cadastros onde o usuario esqueceu a largura na
 // referencia (ela vira sufixo: "M21020" + desc "...6mm..." → "M21020 6MM").
@@ -1992,18 +2004,38 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
       });
     }
   });
+  // Codigo escrito errado (CONF_CODIGO_CORRIGIDO): cada candidata do codigo da tabela
+  // (MER, MER 2MM...) ganha uma copia que casa pelo codigo escrito (MEER, mesma
+  // espessura) — so ativa no item com o indicio (REDONDO), ver ativa().
+  var regrasCorr=CONF_CODIGO_CORRIGIDO.map(function(rg){return {rg:rg,rx:confRefRegex(rg.escrito,true),famEscrito:normTxt(rg.escrito),famTabela:normTxt(rg.tabela)};});
+  regrasCorr.forEach(function(rc){
+    if(!rc.rx)return;
+    Object.keys(mapa).forEach(function(k){
+      var e=mapa[k];
+      if(e.viaAlias||e.correcao||e.familia!==rc.famTabela)return;
+      mapa["~"+rc.famEscrito+"|"+k]={nome:e.nome,norm:e.norm,goma:e.goma,rx:rc.rx,rxBase:e.rxMm?rc.rx:null,rxMm:e.rxMm,codigoBase:e.codigoBase,medidaMm:e.medidaMm,baseNorm:e.baseNorm,familia:e.familia,rows:e.rows,correcao:rc};
+    });
+  });
   var cands=Object.keys(mapa).map(function(k){return mapa[k];});
+  // Regras que valem para o item: codigo escrito (MEER) presente + indicio (REDONDO).
+  // Com a regra valendo, a copia de correcao entra e a familia do codigo escrito sai
+  // (o item e o da tabela, MER); apelidos ensinados ficam (casam pelo texto literal).
+  var regrasDoItem=function(bloco){return regrasCorr.filter(function(rc){return rc.rx&&rc.rg.indicio.test(bloco)&&rc.rx.test(bloco);});};
+  var ativa=function(c,regras){
+    if(c.correcao)return regras.indexOf(c.correcao)>=0;
+    return !!c.viaAlias||!regras.some(function(rc){return c.familia===rc.famEscrito;});
+  };
   var porCodigo=confIndiceCodigos(refs); // codigo do cliente (coluna Q) → linhas
   // original → versoes recicladas (ver confMapaReciclados) e candidatas por familia
   var reciclados=confMapaReciclados(refs),candsPorFam={};
-  cands.forEach(function(c){if(!c.viaAlias)(candsPorFam[c.familia]=candsPorFam[c.familia]||[]).push(c);});
+  cands.forEach(function(c){if(!c.viaAlias&&!c.correcao)(candsPorFam[c.familia]=candsPorFam[c.familia]||[]).push(c);});
   var emissao=dataBR(emissaoStr);
   // Confere o item do pedido contra UMA referencia casada (hit): unidade, largura,
   // vigencia, coluna de preco e proporcional. Chamada uma vez por item — ou uma
   // vez por referencia, quando o item cita mais de uma (confFamiliasCitadas).
   // avisos: os alertas complementares do motivo (goma, apelido, vigencia,
   // variante), separados para confCombinarRefs repassar por referencia.
-  var avaliar=function(hit,item,bloco,blocoGoma){
+  var avaliarHit=function(hit,item,bloco,blocoGoma){
     var res={seq:item.seq,bloco:bloco,precoPdf:item.preco,qtd:item.qtd,medida:0,medidaLabel:"",refNome:hit.nome,descricao:"",unidade:"",vigencia:"",esperado:null,status:"",motivo:"",avisos:[]};
     var avisar=function(txt){res.motivo=(res.motivo?res.motivo+" ":"")+txt;res.avisos.push(txt);};
     var medidaPdf=item.cm||item.mm||0;
@@ -2214,6 +2246,17 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
     }
     return res;
   };
+  // Referencia lida pela regra de codigo escrito errado (hit.correcao): nota no card
+  // em qualquer status (inclusive OK e os que saem cedo, como SEM_PRECO).
+  var avaliar=function(hit,item,bloco,blocoGoma){
+    var res=avaliarHit(hit,item,bloco,blocoGoma);
+    if(hit.correcao){
+      var nota=confNotaCorrecao(hit.correcao.rg,"conferido");
+      res.motivo=(res.motivo?res.motivo+" ":"")+nota;
+      (res.avisos=res.avisos||[]).push(nota);
+    }
+    return res;
+  };
   var out=[];
   blocos.forEach(function(bloco){
     var item=parseFn(bloco);
@@ -2240,8 +2283,9 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
     // fim, o codigo mais longo (mais especifico). Quando a referencia tem MM
     // no codigo, testa codigo-base e MM de forma independente (cada um pode
     // estar em qualquer posicao no bloco).
+    var regras=regrasDoItem(bloco); // codigo escrito errado (ex.: MEER em item REDONDO)
     var hits=cands.filter(function(c){
-      if(!c.rx)return false;
+      if(!c.rx||!ativa(c,regras))return false;
       if(c.rxMm)return !!(c.rxBase&&c.rxBase.test(bloco)&&c.rxMm.test(bloco));
       return c.rx.test(bloco);
     });
@@ -2272,7 +2316,7 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
       //     pedido nao esta cadastrada (ex.: PDF "M12021 8MM" e a tabela so tem
       //     "M12021 6MM") — o codigo casa, a medida nao;
       // (2) nenhum codigo compativel existe na tabela (referencia inexistente).
-      var quase=cands.filter(function(c){return c.rxBase&&c.codigoBase&&c.rxBase.test(bloco);});
+      var quase=cands.filter(function(c){return c.rxBase&&c.codigoBase&&ativa(c,regras)&&c.rxBase.test(bloco);});
       // Pedido reciclado (PET/REC) que cita o codigo original numa variante que a
       // tabela nao tem (ex.: "M12125 8MM ... PET", so existe "M12125 6mm") e a versao
       // reciclada tem: confere por ela em vez de "Nao cadastrado".
@@ -2297,8 +2341,9 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
         var listaCod=Object.keys(cods).map(function(kk){return cods[kk];});
         var listaMed=Object.keys(meds);
         var mmPedido=confMedidaPdf(bloco,quase[0].rxBase);
+        var corrQ=quase.filter(function(c){return c.correcao;})[0];
         res.refNome=listaCod.join(" / ");
-        res.motivo="A referencia base "+listaCod.join(" / ")+" existe na tabela"
+        res.motivo=(corrQ?confNotaCorrecao(corrQ.correcao.rg,"lido")+" ":"")+"A referencia base "+listaCod.join(" / ")+" existe na tabela"
           +(listaMed.length?", mas cadastrada apenas na(s) medida(s) "+listaMed.join(", "):"")
           +". "+(mmPedido?("O pedido pede "+mmPedido+", que nao esta cadastrada para esta referencia."):"A medida do pedido nao casou com nenhuma variante cadastrada (confira o trecho do PDF abaixo).")
           +" Verifique se falta cadastrar essa variante; se realmente nao existir, comunique a direcao.";

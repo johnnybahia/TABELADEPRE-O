@@ -1224,7 +1224,8 @@ function confParseItemBlocoRamarim(linha){
   var cm=null,allCm=[],reCm=/(\d+(?:[.,]\d+)?)\s*CM\b/gi,mCmL;
   while((mCmL=reCm.exec(desc)))allCm.push(mCmL[1]);
   if(allCm.length)cm=pBR(allCm[allCm.length-1]);
-  return {seq:+m[1],preco:preco,cm:cm,mm:null,qtd:pBR(m[4])};
+  var mc=linha.match(/^\d{1,3}\s+(ATA\d+)/i); // codigo do cliente (coluna Q): "ATAxxxxxxx"
+  return {seq:+m[1],preco:preco,cm:cm,mm:null,qtd:pBR(m[4]),codigos:mc?[mc[1]]:[]};
 }
 
 // Extrai blocos de item de uma OC DILLY (ERP Safetech). Apos confExtrairLinhas,
@@ -1262,7 +1263,10 @@ function confParseItemBlocoDilly(bloco){
   if(mCm)cm=pBR(mCm[1]);
   else{var mT=bloco.match(/Tamanho\s+(\d+(?:[.,]\d+)?)/i);if(mT)cm=pBR(mT[1]);}
   var seq=null,mS=bloco.match(/\b\d{5,6}\s+(\d{1,3})\s+PR\b/i);if(mS)seq=+mS[1];
-  return {seq:seq,preco:preco,cm:cm,mm:null,qtd:qtd};
+  // codigo do cliente (coluna Q): "<codigo> <seq>" no inicio de uma linha do bloco
+  // (na linha-ancora ou na seguinte, conforme o modelo de impressao)
+  var mc=bloco.match(/(?:^|\n)(\d{4,7})\s+\d{1,3}\s+\S/);
+  return {seq:seq,preco:preco,cm:cm,mm:null,qtd:qtd,codigos:mc?[mc[1]]:[]};
 }
 
 // Extrai medida, quantidade e preco unitario de um bloco de item
@@ -1288,8 +1292,9 @@ function confParseItemBloco(bloco){
   if(m2){cm=pBR(m2[1]);qtd=pBR(m2[2]);}
   else{m2=bloco.match(/Quantidade\s*:\s*\|?\s*([\d.,]+)\s*M\b/i);if(m2)qtd=pBR(m2[1]);}
   m2=bloco.match(/(\d+(?:[.,]\d+)?)\s*MM\b/i);if(m2)mm=pBR(m2[1]);
-  var seq=null;m2=bloco.match(/(?:^|\n)\s*(\d{1,3})\s+\d{6,8}\s/);if(m2)seq=+m2[1];
-  return {seq:seq,preco:preco,cm:cm,mm:mm,qtd:qtd};
+  // "<seq> <codigo do cliente> <descricao>" — o codigo vai para a coluna Q
+  var seq=null,codigos=[];m2=bloco.match(/(?:^|\n)\s*(\d{1,3})\s+(\d{6,8})\s/);if(m2){seq=+m2[1];codigos=[m2[2]];}
+  return {seq:seq,preco:preco,cm:cm,mm:mm,qtd:qtd,codigos:codigos};
 }
 
 // ============================================================
@@ -1347,7 +1352,10 @@ function confParseItemBlocoDakotaFixo(linha){
   var desc="";var md=linha.match(/N\s{2,}(.+?)\s*\d{14}Arquivo/i);if(md)desc=md[1].trim();
   var cm=0,mcm=desc.match(/(\d{2,3})\s*CM/i);if(mcm)cm=parseInt(mcm[1],10);
   var mm=null,re=/(\d+(?:[.,]\d+)?)\s*MM/gi,g;while((g=re.exec(desc))){if(/PONT/i.test(desc.slice(Math.max(0,g.index-6),g.index)))continue;mm=pBR(g[1]);break;} // ignora ponteira "PONT.20MM"
-  return {seq:null,preco:preco,cm:cm,mm:mm,qtd:qtd,unit:unit};
+  // codigo do cliente (coluna Q): 9 digitos depois do campo IPI ("SUSP" ou espacos),
+  // antes da quantidade — ex.: "SUSP006459141      000044000PR"
+  var mc=linha.match(/V\d{10}\D{0,8}?(\d{6,12})\s+\d{9}(?:PR|MT)\s/);
+  return {seq:null,preco:preco,cm:cm,mm:mm,qtd:qtd,unit:unit,codigos:mc?[mc[1]]:[]};
 }
 // Lê um arquivo .htm (Ordem de Compra HTML). Cabeçalho: nº OC, emissão, prazo,
 // CNPJ Marfim (origem) e município do comprador (destino) → modalidade. Itens:
@@ -1374,7 +1382,11 @@ function confDakotaLerHtm(texto){
     var desc=tds[di].txt;if(!desc||!/[A-Z]{3}/i.test(desc))continue;
     var uni=(tds[di+2]?tds[di+2].txt:"").toUpperCase().replace(/[^A-Z]/g,""),prc=confPUS(tds[di+3]?tds[di+3].txt:""),qtd=confPUS(tds[di+1]?tds[di+1].txt:"");
     if(!(prc>0))continue;
-    blocos.push(desc+"  ###U:"+uni+" ###P:"+prc+" ###Q:"+qtd);
+    // codigo do cliente (coluna Q): celula "COD.CLI." antes da descricao (ex.:
+    // "05002.585/1"), so letras/digitos — com pontuacao, uma referencia so numerica
+    // da tabela ("250", "3000/6") casaria num pedaco dele na leitura normal
+    var cod=di>0?tds[di-1].txt.toUpperCase().replace(/[^A-Z0-9]/g,""):"";
+    blocos.push(desc+"  ###U:"+uni+" ###P:"+prc+" ###Q:"+qtd+(cod?" ###C:"+cod:""));
   }
   return {campos:c,linhas:blocos,blocos:blocos};
 }
@@ -1385,7 +1397,8 @@ function confParseItemBlocoDakotaHtm(bloco){
   var desc=bloco.replace(/\s*###.*/,"");
   var cm=0,mcm=desc.match(/(\d{2,3})\s*CM/i);if(mcm)cm=parseInt(mcm[1],10);
   var mm=null,mmm=desc.match(/(\d+(?:[.,]\d+)?)\s*MM/i);if(mmm)mm=pBR(mmm[1]);
-  return {seq:null,preco:preco,cm:cm,mm:mm,qtd:mq?parseFloat(mq[1]):0,unit:/^P/.test(unit)?"PR":"MT"};
+  var mc=bloco.match(/###C:(\S+)/); // codigo do cliente (coluna Q)
+  return {seq:null,preco:preco,cm:cm,mm:mm,qtd:mq?parseFloat(mq[1]):0,unit:/^P/.test(unit)?"PR":"MT",codigos:mc?[mc[1]]:[]};
 }
 
 // ============================================================
@@ -1525,7 +1538,11 @@ function confParseItemBlocoAnigerPdf(bloco){
   var cm=0,mcm=bloco.match(/(\d{2,3})\s*CM\b/i);if(mcm)cm=parseInt(mcm[1],10);
   var mm=null,re=/(\d+(?:[.,]\d+)?)\s*MM/gi,g;
   while((g=re.exec(bloco))){if(/PONT/i.test(bloco.slice(Math.max(0,g.index-6),g.index)))continue;mm=pBR(g[1]);break;} // ignora ponteira "PONT.20MM"
-  return {seq:null,preco:preco,cm:cm,mm:mm,qtd:mq?pBR(mq[1]):0,unit:(un==="PR"||un==="PC")?"PR":(un?"MT":"")};
+  // codigo do cliente (coluna Q): material no inicio da linha-ancora; com 11 digitos
+  // (6 de produto + 5 de cor) vale tambem so o produto, para todas as cores
+  var mc=bloco.match(/^\s*(\d{8,14})\s/);
+  var codigos=mc?(mc[1].length===11?[mc[1],mc[1].slice(0,6)]:[mc[1]]):[];
+  return {seq:null,preco:preco,cm:cm,mm:mm,qtd:mq?pBR(mq[1]):0,unit:(un==="PR"||un==="PC")?"PR":(un?"MT":""),codigos:codigos};
 }
 
 function confParseItemBlocoAnigerEdi(bloco){
@@ -1533,7 +1550,10 @@ function confParseItemBlocoAnigerEdi(bloco){
   var preco=mp?parseFloat(mp[1]):0;if(!(preco>0))return null;
   var desc=bloco.replace(/\s*###.*/,"");
   var cm=0,mcm=desc.match(/(\d{2,3})\s*CM\b/i);if(mcm)cm=parseInt(mcm[1],10);
-  return {seq:null,preco:preco,cm:cm,mm:null,qtd:mq?parseFloat(mq[1]):0,unit:(mu&&/^M/i.test(mu[1]))?"MT":"PR",semTamanho:!cm};
+  // codigo do cliente (coluna Q): COD (completo) e PROD (so o produto, todas as cores)
+  var codigos=[],mco=desc.match(/\bCOD\s+(\d+)/),mpr=desc.match(/\bPROD\s+(\d+)/);
+  if(mco)codigos.push(mco[1]);if(mpr)codigos.push(mpr[1]);
+  return {seq:null,preco:preco,cm:cm,mm:null,qtd:mq?parseFloat(mq[1]):0,unit:(mu&&/^M/i.test(mu[1]))?"MT":"PR",semTamanho:!cm,codigos:codigos};
 }
 
 // ============================================================
@@ -1615,7 +1635,8 @@ function confParseItemBlocoBeiraRio(bloco){
       mm=pBR(g[1]);break;
     }
   }
-  return {seq:seq,preco:preco,cm:cm,mm:mm,qtd:qtd,unit:unidade==="PAR"?"PR":"MT"};
+  var mc=bloco.match(/C[oó]digo\s+(\d+)\s*-/i); // codigo do cliente (coluna Q)
+  return {seq:seq,preco:preco,cm:cm,mm:mm,qtd:qtd,unit:unidade==="PAR"?"PR":"MT",codigos:mc?[mc[1]]:[]};
 }
 
 // ============================================================
@@ -1687,7 +1708,8 @@ function confParseItemBlocoBibi(bloco){
   }
   var mc=desc.match(/(\d+(?:[.,]\d+)?)\s*CM\b/i);if(mc)cm=parseFloat(mc[1].replace(",","."));
   var ms=a.match(/^\d+\s+(\d{1,3})\s/);
-  return {seq:ms?+ms[1]:null,preco:preco,cm:unit==="PR"?cm:null,mm:mm,qtd:qtd,unit:unit};
+  var mc=a.match(/^(\d{3,8})\s+\d{1,3}\s/); // codigo do cliente (coluna Q): "<item> <seq>"
+  return {seq:ms?+ms[1]:null,preco:preco,cm:unit==="PR"?cm:null,mm:mm,qtd:qtd,unit:unit,codigos:mc?[mc[1]]:[]};
 }
 
 // Escolhe a linha da tabela cuja vigencia cobre a data de referencia;
@@ -1776,6 +1798,47 @@ function confMedidaPdf(bloco,rxBase){
   if(!toks.length)return "";
   toks.sort(function(a,b){return Math.abs(a.idx-pos)-Math.abs(b.idx-pos);});
   return toks[0].mm;
+}
+
+// ── Codigo do cliente (coluna Q da aba, getReferencias.codigoConf) ───────────
+// Base de consulta para casos pontuais, em que o pedido nao segue padrao: o codigo
+// que o cliente usa para o item (lido do campo proprio de cada formato — parsers
+// devolvem item.codigos) e procurado PRIMEIRO. Casou → a conferencia segue igual
+// (avaliar), so a identificacao do item muda; nao casou → leitura normal do pedido.
+// Comparacao: maiusculas, so letras/digitos ("05002.585/1" = "050025851") e, em
+// codigo so de digitos, sem zeros a esquerda (o Sheets guarda "006459141" digitado
+// como o numero 6459141).
+function confCodigoNorm(s){var c=String(s==null?"":s).toUpperCase().replace(/[^A-Z0-9]/g,"");return /^\d+$/.test(c)?c.replace(/^0+/,""):c;}
+// Celula Q: um ou mais codigos separados por espaco, "|", ";", "," ou quebra de linha.
+function confCodigosCelula(v){return String(v==null?"":v).split(/[\s|;,]+/).map(confCodigoNorm).filter(Boolean);}
+function confIndiceCodigos(refs){
+  var idx={};
+  refs.forEach(function(r){confCodigosCelula(r.codigoConf).forEach(function(c){var l=idx[c]||(idx[c]=[]);if(l.indexOf(r)<0)l.push(r);});});
+  return idx;
+}
+// Candidatas (formato das de confValidar) das linhas vinculadas ao codigo do item,
+// uma por referencia. Entram tambem as outras vigencias do mesmo item (Referencia +
+// MedidaBase + Descricao — refVarianteKey): a linha nova de um reajuste pode estar
+// sem o codigo. Havendo linhas com e sem goma, ficam as do atributo do pedido
+// (mesma preferencia da leitura normal). Sem codigo casado → [].
+function confHitsPorCodigo(item,idx,refs,blocoGoma){
+  var achadas=[];
+  (item.codigos||[]).forEach(function(c){(idx[confCodigoNorm(c)]||[]).forEach(function(r){if(achadas.indexOf(r)<0)achadas.push(r);});});
+  if(!achadas.length)return [];
+  var chaves={};achadas.forEach(function(r){chaves[refVarianteKey(r)]=1;});
+  var fams={},ordem=[];
+  refs.forEach(function(r){
+    if(!chaves[refVarianteKey(r)])return;
+    var base=confBaseRef(r.ref),v=extrairVarianteMm(base),fam=normTxt(v?v.codigoBase:base)||normTxt(r.ref);
+    if(!fams[fam]){fams[fam]=[];ordem.push(fam);}
+    fams[fam].push(r);
+  });
+  var gomaDe=function(r){return confTemGoma(String(r.ref)+" "+String(r.descricao||""));};
+  return ordem.map(function(fam){
+    var rows=fams[fam],mesma=rows.filter(function(r){return gomaDe(r)===blocoGoma;});
+    if(mesma.length)rows=mesma;
+    return {nome:rows[0].ref,rows:rows,goma:gomaDe(rows[0]),familia:fam};
+  });
 }
 
 function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
@@ -1868,6 +1931,7 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
     }
   });
   var cands=Object.keys(mapa).map(function(k){return mapa[k];});
+  var porCodigo=confIndiceCodigos(refs); // codigo do cliente (coluna Q) → linhas
   var emissao=dataBR(emissaoStr);
   // Confere o item do pedido contra UMA referencia casada (hit): unidade, largura,
   // vigencia, coluna de preco e proporcional. Chamada uma vez por item — ou uma
@@ -2090,6 +2154,16 @@ function confValidar(blocos,refs,uf,emissaoStr,parseFn,opts){
     var item=parseFn(bloco);
     if(!item)return;
     var blocoGoma=confTemGoma(bloco);
+    // Codigo do cliente (coluna Q) primeiro: casou → mesma conferencia sobre as
+    // linhas vinculadas (codigo em 2+ referencias → regra de varias referencias);
+    // nao casou → leitura normal do pedido, abaixo.
+    var hitsCod=confHitsPorCodigo(item,porCodigo,refs,blocoGoma);
+    if(hitsCod.length){
+      out.push(hitsCod.length>1
+        ?confCombinarRefs(hitsCod.map(function(h){return avaliar(h,item,bloco,blocoGoma);}),rotuloUf)
+        :avaliar(hitsCod[0],item,bloco,blocoGoma));
+      return;
+    }
     var medidaPdf=item.cm||item.mm||0;
     // candidatas que casam no bloco; vence, em ordem: (1) a variante cuja
     // MedidaBase cadastrada bate com a medida do pedido -- sem isso, uma

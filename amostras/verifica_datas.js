@@ -32,6 +32,7 @@ class Aba {
   getLastRow() { for (let r = this.v.length; r >= 1; r--) if ((this.v[r - 1] || []).some(x => !vazio(x))) return r; return 0; }
   getLastColumn() { return Math.max(0, ...this.v.map(l => { for (let c = l.length; c >= 1; c--) if (!vazio(l[c - 1])) return c; return 0; })); }
   getMaxRows() { return Math.max(1000, this.v.length); }
+  getMaxColumns() { return this.maxCols || Math.max(26, ...this.v.map(l => l.length)); }
   _get(r, c) { const x = (this.v[r - 1] || [])[c - 1]; return x instanceof Date ? new Date(x.getTime()) : (x == null ? "" : x); }
   _set(r, c, x) {
     while (this.v.length < r) this.v.push([]);
@@ -58,6 +59,13 @@ class Intervalo {
   setValue(x) { return this._cada((r, c) => this.aba._set(r, c, x)); }
   setNumberFormat(f) { return this._cada((r, c) => { this.aba.fmt[r + "," + c] = f; }); }
   getNumberFormat() { return this.aba.fmt[this.r + "," + this.c] || ""; }
+  copyTo(dest) { // valor + formato, como o Range.copyTo do Apps Script
+    return this._cada((r, c, i, j) => {
+      const k = (dest.r + i) + "," + (dest.c + j), f = this.aba.fmt[r + "," + c];
+      dest.aba._set(dest.r + i, dest.c + j, this.aba._get(r, c));
+      if (f) dest.aba.fmt[k] = f; else delete dest.aba.fmt[k];
+    });
+  }
 }
 const planilha = {
   abas: {}, tz: TZ,
@@ -218,6 +226,52 @@ secao("revisarDatasDeslocadas / corrigirDatasDeslocadas", () => {
   ok(!r.ok && /Fuso do script/.test(r.erro), "fusos diferentes: corrigir recusa");
   ok(sb.revisarDatasDeslocadas().ok && logger.some(l => /fusos diferentes/.test(l)), "fusos diferentes: revisar avisa");
   planilha.tz = TZ;
+});
+
+// ---------- 6. coluna Q: código do cliente (fora do SCHEMA_CLIENTE) ----------
+secao("coluna Q (código do cliente): leitura, edição, renovar e atualizar preço", () => {
+  const Q = vm.runInContext("COL_CODIGO_CONF", sb); // const de topo não vira propriedade do sandbox
+  ok(Q === 17, "COL_CODIGO_CONF = 17 (coluna Q)");
+  const abaQ = novaAba("CODIGO CLIENTE", [
+    linhaPlan("Q1", "item q", 0, new Date(2026, 0, 1), "", "", "metros", 6, 1),     // L2 texto
+    linhaPlan("Q2", "sem codigo", 0, new Date(2026, 0, 1), "", "", "metros", 6, 1), // L3
+    linhaPlan("Q3", "numero", 0, new Date(2026, 0, 1), "", "", "metros", 6, 1),     // L4 número
+    linhaPlan("Q4", "data", 0, new Date(2026, 0, 1), "", "", "metros", 6, 1)        // L5 data
+  ]);
+  abaQ.getRange(1, Q).setValue("Codigo do cliente"); // cabeçalho livre: ignorado
+  abaQ.getRange(2, Q).setValue(" 05002.585/1 | 471949 ").setNumberFormat("@");
+  abaQ.getRange(4, Q).setValue(1229356);
+  abaQ.getRange(5, Q).setValue(new Date(2026, 4, 1));
+  const lista = refs("CODIGO CLIENTE"), por = l => lista.find(x => x.linha === l);
+  ok(por(2).codigoConf === "05002.585/1 | 471949", "texto lido e aparado: " + JSON.stringify(por(2).codigoConf));
+  ok(por(3).codigoConf === "", "linha sem código: vazio");
+  ok(por(4).codigoConf === "1229356", "número vira texto: " + JSON.stringify(por(4).codigoConf));
+  ok(por(5).codigoConf === "", "data (célula mal digitada) fica de fora");
+
+  let r = sb.salvarReferencia("CODIGO CLIENTE", dados({ ref: "Q1", descricao: "item q", dataInicio: "2026-01-01", precoRS: "1,10" }), "tok", 2, "");
+  ok(r.ok && abaQ.getRange(2, Q).getValue() === " 05002.585/1 | 471949 ", "edição pelo formulário preserva a Q: " + JSON.stringify(r));
+
+  const renovar = (linha, ini) => sb.renovarReferencia("CODIGO CLIENTE", linha, { preco: 0, precoRS: "1,20", precoBA: "", precoCE: "", precoMG: "", dataInicio: ini, dataFim: "" }, "tok");
+  r = renovar(2, "2026-06-01");
+  let nova = abaQ.getLastRow();
+  ok(r.ok && abaQ.getRange(nova, 1).getValue() === "Q1" && abaQ.getRange(nova, Q).getValue() === " 05002.585/1 | 471949 "
+    && abaQ.getRange(nova, Q).getNumberFormat() === "@", "renovar copia o código (e o formato texto) para a nova vigência");
+  r = renovar(3, "2026-06-01");
+  ok(r.ok && abaQ.getRange(abaQ.getLastRow(), Q).getValue() === "", "renovar linha sem código: Q vazia");
+
+  r = sb.salvarReferencia("CODIGO CLIENTE", dados({ ref: "Q3", descricao: "numero", dataInicio: "2026-07-01", precoRS: "1,30" }), "tok", null, "atualizar");
+  nova = abaQ.getLastRow();
+  ok(r.ok && r.vigenciasEncerradas === 1 && abaQ.getRange(nova, 1).getValue() === "Q3" && abaQ.getRange(nova, Q).getValue() === 1229356,
+    "Atualizar preço: linha nova herda o código da vigência encerrada: " + JSON.stringify(r));
+  r = sb.salvarReferencia("CODIGO CLIENTE", dados({ ref: "Q2", descricao: "sem codigo", dataInicio: "2026-08-01", precoRS: "1,40" }), "tok", null, "atualizar");
+  ok(r.ok && abaQ.getRange(abaQ.getLastRow(), Q).getValue() === "", "Atualizar preço de item sem código: Q vazia");
+  r = sb.salvarReferencia("CODIGO CLIENTE", dados({ ref: "Q9", descricao: "novo", dataInicio: "2026-07-01" }), "tok", null, "");
+  ok(r.ok && abaQ.getRange(abaQ.getLastRow(), Q).getValue() === "", "cadastro novo: Q vazia");
+
+  abaQ.maxCols = 14; // aba com menos colunas que a Q
+  r = renovar(4, "2026-09-01");
+  ok(r.ok, "aba sem a coluna Q: renovar funciona: " + JSON.stringify(r));
+  abaQ.maxCols = 0;
 });
 
 console.log(`\n${total - falhas}/${total} verificações OK`);

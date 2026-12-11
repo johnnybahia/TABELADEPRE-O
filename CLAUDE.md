@@ -145,6 +145,27 @@ O bloqueio de cadastro repetido não é mais um erro seco. `salvarReferencia(nom
 
 Log de auditoria: `CADASTRAR_DUPLICADO` e `ATUALIZAR_PRECO`, além dos já existentes `CADASTRAR`/`EDITAR`.
 
+### Reajuste em massa — nova vigência para todos os itens ativos (`revisarReajuste` / `aplicarReajuste`)
+
+Versão 1.7.0. Faz, de uma vez, o "Atualizar preço" de **todo item ativo de todas as abas de cliente**: cria a linha nova (mesmos dados, preços reajustados, `DataInicio` = `REAJUSTE_INICIO`) e encerra a atual na véspera (`DataFim`). Configuração por constantes no `Codigo.gs`: `REAJUSTE_PERCENTUAL` (% sobre o preço atual, negativo = redução; 12/2026: `-3.65`) e `REAJUSTE_INICIO` (`"aaaa-mm-dd"`; 12/2026: `"2027-01-01"`). Rodar **no editor do Apps Script** (sem token, sem interface), fora do expediente:
+
+1. **`revisarReajuste()`** — não altera as abas de cliente; grava a aba **`PREVIA REAJUSTE`** (uma linha por item: cliente, rótulos das colunas I/J/K/L, linha, referência, descrição, medida, unidade, início atual, situação, preço atual → novo em cada coluna, aviso) e o resumo no log de execução. A prévia serve de tabela nova para enviar aos clientes.
+2. **`aplicarReajuste()`** — grava. Log `REAJUSTE` por aba.
+
+Regras (`_reajusteAba`):
+- **Item ativo** = o "Preço atual" do app na **véspera** do início: por variante (`Referencia + MedidaBase + Descricao`, mesma chave de `refVarianteKey`), a linha vigente com a `DataInicio` mais recente (empate: a primeira da planilha), mais as linhas vigentes com `PrecoAtivo` = **1** (duplicata deliberada — a linha nova leva o `1`). Descrição diferente = item diferente: cada uma ganha a sua linha.
+- **Custo legado na coluna N** (RAMARIM: 26 linhas em 12/2026, ex. `M6087` L7 com N = `1,18`): o app trata como "ativado", mas é versão antiga do mesmo item (a atual é a linha seguinte, mesma descrição). **Não é renovada** — duplicaria o preço antigo em 2027; fica como está e aparece na prévia como "não renovada". O valor da N não vai para a linha nova.
+- **Preço**: cada coluna C e I–L com valor > 0 × (1 + %/100), arredondado ao centavo **mais próximo, metade para cima**, em conta inteira (`_precoReajustado`: 10,00 → 9,64; 170,00 → 163,80 — a conta em ponto flutuante erra esses meios). Vazio/zero fica como está. Texto `R$ 0,89` vira número. Cada coluna é reajustada sobre o próprio valor (mantém a diferença entre estados; não usa T1/U1/V1 nem o "Aplicar em todos").
+- **Linha nova** copia Referencia, Descricao, Observacoes, Unidade e MedidaBase **como estão** (unidade legada `PAR` continua `PAR`), Peso e o código do cliente (coluna Q, via `copyTo`, como `renovarReferencia`). Vigência que terminava depois da véspera: a linha nova mantém esse fim.
+- **Não renova**: linha sem preço em nenhuma coluna (DASS `M4139`), vencida antes da véspera, versão antiga superada (sem marca), linha sem referência.
+- **Rodar de novo não duplica**: variante que já tem linha começando em `REAJUSTE_INICIO` não ganha outra (a atual só é encerrada, se ainda não estiver). A linha nova é gravada **antes** de encerrar a antiga — uma falha no meio nunca deixa item sem preço; basta rodar de novo.
+- **Desempenho**: uma leitura por aba, uma escrita em bloco para as linhas novas (insere linhas se a aba estiver cheia) e uma lista de intervalos (`getRangeList`) para os fins. Trava `LockService` contra duas execuções; o salvamento do app não usa trava — por isso, fora do expediente.
+- **Aviso** na prévia: cadarço/atacador com unidade `metros` e medida sem `cm` (provável bug de edição de linha antiga — 4 casos em 12/2026: DASS `M13741` L271 e `M22043` L358, DILLY `M21058` L48, DAKOTA `M2000/5` L80); a linha nova copia a unidade, então corrigir antes de aplicar.
+- Até o dia do início **nada muda no app**: as linhas novas aparecem como "🕒 Programado p/ dd/mm/aaaa" e viram o preço atual sozinhas. DAKOTA, ANIGER e BIBI conferem pelo preço atual: pedido emitido antes e conferido depois do início sai `DIVERGENTE`.
+- **Nos snapshots de 12/2026** (`-3.65%`, início 01/01/2027): 1.382 linhas novas — ANIGER 71, BEIRA-RIO 19, BIBI 118, DAKOTA 221, DASS 459, DILLY 361, RAMARIM 133; os 25 itens da simulação enviada à direção batem centavo a centavo.
+
+**Validação:** seção 7 do `amostras/verifica_datas.js` (30 verificações: arredondamento, prévia sem alterar a aba, linhas novas/fins, fim mantido, custo legado, duplicata com N = 1, código na Q, preço em texto, item já renovado, variantes por descrição, aba cheia, LOG, segunda execução sem mudança, configuração inválida, trava).
+
 ### Correção automática de largura no cadastro (pares/peças)
 
 Para evitar famílias de variantes indistinguíveis (caso real `M21020` da RAMARIM: 6mm e 8mm só na descrição), `salvarRef` no frontend corrige o cadastro de itens `pares`/`pecas` cuja referência **não** termina com sufixo de largura (`extrairVarianteMm`): se a Descrição ou Observações mencionam a largura, ela é anexada à referência (ex.: ref `M21020` + desc `...6mm...` → salva como `M21020 6MM`) e o usuário é avisado no toast. Regras do extrator (`cadExtrairMmTexto`, calibrado com as tabelas reais):
@@ -315,7 +336,7 @@ Helpers no topo do `Codigo.gs` (bloco "DATAS"):
 - **Limitação:** a assinatura só prova a última gravação — a correção devolve **1 dia**. Linha salva N vezes recuou N dias: o relatório avisa quando a referência aparece gravada mais de uma vez no LOG (`gravada N vezes pelo app`), para conferir à mão. Linha cuja correção deixaria Fim antes do Início é pulada e listada. Com fusos de script e planilha diferentes, `corrigir` recusa.
 - Editar uma linha deslocada **antes** do reparo regrava o dia errado já ao meio-dia (perde a assinatura) — por isso rodar logo após publicar.
 
-**Validação:** `node amostras/verifica_datas.js` carrega o `Codigo.gs` real com uma planilha simulada em `America/Sao_Paulo` (64 verificações: cadastrar + editar 3× mantém a data, "Atualizar preço" deixa Fim na véspera, conflito no mesmo dia, reparo só nas células com a assinatura, idempotência, fusos diferentes; e a coluna Q — ver "Coluna Q — código do cliente"). Rodado contra o `Codigo.gs` da 1.1.1, reproduz o recuo (06/04 → 05/04 → 04/04 → 03/04).
+**Validação:** `node amostras/verifica_datas.js` carrega o `Codigo.gs` real com uma planilha simulada em `America/Sao_Paulo` (94 verificações: cadastrar + editar 3× mantém a data, "Atualizar preço" deixa Fim na véspera, conflito no mesmo dia, reparo só nas células com a assinatura, idempotência, fusos diferentes; a coluna Q — ver "Coluna Q — código do cliente"; e o reajuste em massa — ver "Reajuste em massa"). Rodado contra o `Codigo.gs` da 1.1.1, reproduz o recuo (06/04 → 05/04 → 04/04 → 03/04).
 
 ---
 

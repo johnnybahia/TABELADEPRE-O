@@ -268,7 +268,7 @@ M13727,(preço ajustado desconto 30/03/2023) (cad.tranç.32fu.pol.redondo c/deta
 M13734,"(cad.tranç.32fu.pol.redondo com ench.2fios refl.0,5mm)",,05/06/2023,,,PAR,100cm,"3,15","3,06","3,06",,,,,,,,,,
 M13739,(cad.tranç.32fu.pol.chato tubular 3 fios p/espulas),,05/07/2023,,,PAR,100cm,"1,25","1,22","1,22",,,,,,,,,,
 M13739,(desconto realizado 20/07/2023) (cad.tranç.32fu.pol.chato tubular 3 fios p/espulas),,20/07/2023,,,PAR,100cm,"1,2","1,16","1,16",,,,,,,,,,
-M13741,(cad.tranç.32fu.2/3fios pol.2x76/36KS-SF Asics),,29/02/2024,,,PAR,100cm,"0,74","0,72","0,72",,,,,,,,,,
+M13741,(cad.tranç.32fu.2/3fios pol.2x76/36KS-SF Asics),0,29/02/2024,,,metros,100,"0,72","0,7","0,70",0,,,,,,,,,
 M13741,(c/desconto concedido) (cad.tranç.32fu.2/3fios pol.2x76/36KS-SF Asics),,29/02/2024,,,PAR,100cm,"0,72","0,7","0,70",,,,,,,,,,
 M13750,(cad.tranç.32fu.2fios p/esp.pol.c/ench. Adidas),,29/02/2024,,,PAR,100cm,"1,18","1,14","1,14",,,,,,,,,,
 M13757,(cad.tranç.32fus. 4 fios pol.BT p/espula ASICS),,16/05/2024,,,PAR,100cm,"0,89","0,86","0,86",,,,,,,,,,
@@ -533,3 +533,4 @@ M31148 8MM,Fita tear c/ 52 fios poliéster 2x167/48 bicolocr 8mm C/ GOMA,0,14/10
 M32211 C/GOMA,Fita tear c/82 fios poliéster 2x167/48 C/GOMA UMBRO,0,25/10/2026 21:00:00,,,metros,12,"0,98","0,95","0,95",0,1,,,,,,,,
 M13823 6MM,Cad. tranç.32 fusos c/2 fios pol.2x167/48 p/espulas trabalhado c/ondulação 6MM FILA,0,01/12/2026,,,pares,100,"1,18","1,14","1,14",0,"0,96cm = 0,003081gr = 311,59 mts p/kg",,,,,,,,
 M13805 7MM,Cadarço trançadeira 32 fusos c/2fios pol. 2x167/48 p/ espula quadriculado 7mm UMBRO,0,02/12/2026,,,pares,100,"0,75","0,73","0,73",0,"1mt = 0,002968gr = 336,93 mts p/kg",,,,,,,,
+M13824,Cadarço trançadeira 32 fusos c/2fios pol. 2x167/48 p/espula  redondo c/ enchimento NEW BALANCE,0,08/12/2026,,,pares,100,"1,40","1,36","1,36",0,"1mt = 0,005317gr = 188,08 mts p/kg",,,,,,,,

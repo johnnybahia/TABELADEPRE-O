@@ -31,7 +31,8 @@ class Aba {
   getName() { return this.nome; }
   getLastRow() { for (let r = this.v.length; r >= 1; r--) if ((this.v[r - 1] || []).some(x => !vazio(x))) return r; return 0; }
   getLastColumn() { return Math.max(0, ...this.v.map(l => { for (let c = l.length; c >= 1; c--) if (!vazio(l[c - 1])) return c; return 0; })); }
-  getMaxRows() { return Math.max(1000, this.v.length); }
+  getMaxRows() { return this.limiteLinhas || Math.max(1000, this.v.length); } // limiteLinhas: simula aba "cheia"
+  insertRowsAfter(pos, n) { if (this.limiteLinhas) this.limiteLinhas += n; this.linhasInseridas = (this.linhasInseridas || 0) + n; return this; }
   getMaxColumns() { return this.maxCols || Math.max(26, ...this.v.map(l => l.length)); }
   _get(r, c) { const x = (this.v[r - 1] || [])[c - 1]; return x instanceof Date ? new Date(x.getTime()) : (x == null ? "" : x); }
   _set(r, c, x) {
@@ -40,15 +41,26 @@ class Aba {
     l[c - 1] = x instanceof Date ? new Date(x.getTime()) : x;
   }
   getRange(a, b, nr, nc) {
+    let it;
     if (typeof a === "string") {
       const m = a.match(/^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/);
       const r = +m[2], c = colNum(m[1]);
-      return new Intervalo(this, r, c, m[3] ? +m[4] - r + 1 : 1, m[3] ? colNum(m[3]) - c + 1 : 1);
-    }
-    return new Intervalo(this, a, b, nr || 1, nc || 1);
+      it = new Intervalo(this, r, c, m[3] ? +m[4] - r + 1 : 1, m[3] ? colNum(m[3]) - c + 1 : 1);
+    } else it = new Intervalo(this, a, b, nr || 1, nc || 1);
+    // como no Apps Script: intervalo além da última linha da aba é erro (appendRow estende)
+    if (this.limiteLinhas && it.r + it.nr - 1 > this.limiteLinhas) throw new Error("intervalo fora da aba");
+    return it;
   }
+  getRangeList(lista) {
+    const rs = lista.map(a => this.getRange(a));
+    this.chamadasRangeList = (this.chamadasRangeList || 0) + 1;
+    return { setValue(x) { rs.forEach(r => r.setValue(x)); return this; },
+             setNumberFormat(f) { rs.forEach(r => r.setNumberFormat(f)); return this; } };
+  }
+  clear() { this.v = []; this.fmt = {}; return this; }
+  setFrozenRows(n) { this.congeladas = n; return this; }
   getDataRange() { return new Intervalo(this, 1, 1, Math.max(1, this.getLastRow()), Math.max(1, this.getLastColumn())); }
-  appendRow(l) { const r = this.getLastRow() + 1; l.forEach((x, i) => this._set(r, i + 1, x)); return this; }
+  appendRow(l) { const r = this.getLastRow() + 1; l.forEach((x, i) => this._set(r, i + 1, x)); if (this.limiteLinhas && r > this.limiteLinhas) this.limiteLinhas = r; return this; }
 }
 class Intervalo {
   constructor(aba, r, c, nr, nc) { Object.assign(this, { aba, r, c, nr, nc }); }
@@ -58,6 +70,7 @@ class Intervalo {
   setValues(m) { return this._cada((r, c, i, j) => this.aba._set(r, c, m[i][j])); }
   setValue(x) { return this._cada((r, c) => this.aba._set(r, c, x)); }
   setNumberFormat(f) { return this._cada((r, c) => { this.aba.fmt[r + "," + c] = f; }); }
+  setFontWeight() { return this; }
   getNumberFormat() { return this.aba.fmt[this.r + "," + this.c] || ""; }
   copyTo(dest) { // valor + formato, como o Range.copyTo do Apps Script
     return this._cada((r, c, i, j) => {
@@ -91,7 +104,8 @@ const sb = {
     return fmtTz(d, tz, pat);
   } },
   CacheService: { getScriptCache: () => ({ get: () => "ADM", put() {}, remove() {} }) },
-  Logger: { log: s => { logger.push(String(s)); } }
+  Logger: { log: s => { logger.push(String(s)); } },
+  LockService: { getScriptLock: () => ({ tryLock: () => !sb.travado, releaseLock() {} }) }
 };
 vm.createContext(sb);
 vm.runInContext(fs.readFileSync(arquivo, "utf8"), sb, { filename: "Codigo.gs" });
@@ -272,6 +286,105 @@ secao("coluna Q (código do cliente): leitura, edição, renovar e atualizar pre
   r = renovar(4, "2026-09-01");
   ok(r.ok, "aba sem a coluna Q: renovar funciona: " + JSON.stringify(r));
   abaQ.maxCols = 0;
+});
+
+// ---------- 7. reajuste em massa (revisarReajuste / aplicarReajuste) ----------
+secao("reajuste em massa: prévia, linhas novas, fim das atuais, idempotência", () => {
+  const pr = sb._precoReajustado;
+  ok(pr(0.68, -3.65) === 0.66 && pr(0.71, -3.65) === 0.68 && pr(3.7, -3.65) === 3.56 && pr(2.88, -3.65) === 2.77,
+    "arredonda ao centavo mais próximo (planilha da simulação)");
+  ok(pr(10, -3.65) === 9.64 && pr("R$ 0,89", -3.65) === 0.86 && pr("1.234,56", -3.65) === 1189.5,
+    "metade para cima sem erro de ponto flutuante (10,00 → 9,64), texto R$ e milhar");
+  ok(pr("", -3.65) === null && pr(0, -3.65) === null && pr("abc", -3.65) === null, "sem preço → null");
+  ok(pr(170, -3.65) === 163.8 && pr(1, 5) === 1.05 && pr(1, 1.5) === 1.02 && pr(0.3, -5) === 0.29 && pr(4.6, -2.5) === 4.49,
+    "metade sempre para cima, também onde a conta em ponto flutuante erra (163,795 → 163,80; 1,015 → 1,02; 0,285 → 0,29; 4,485 → 4,49)");
+
+  const Q = vm.runInContext("COL_CODIGO_CONF", sb);
+  const d = (a, m, dd) => new Date(a, m - 1, dd);
+  Object.keys(planilha.abas).forEach(n => { if (/ CLIENTE$/.test(n)) delete planilha.abas[n]; }); // só as abas deste teste
+  const aba = novaAba("REAJ CLIENTE", [
+    linhaPlan("A1", "fita", 0, d(2026, 1, 1), "", "obs a1", "metros", 6, 1, 0.97, "", ""),     // L2 atual
+    linhaPlan("A1", "fita", 0, d(2025, 1, 1), "", "", "metros", 6, 1.1, 1.05),                 // L3 versão antiga (sem marca)
+    linhaPlan("A2", "atac", 0, d(2026, 3, 1), d(2027, 3, 31), "", "pares", "100cm", 10),       // L4 fim depois da véspera
+    linhaPlan("A3", "x", 0, d(2024, 1, 1), "", "", "PAR", "100cm", 2, 2, "", "", "", "1,06"),  // L5 antiga c/ custo legado na N
+    linhaPlan("A3", "x", 0, d(2026, 5, 1), "", "", "PAR", "100cm", 2.2, 2.1),                  // L6 atual
+    linhaPlan("A4", "y", 0, d(2025, 6, 1), "", "obs 1", "metros", 6, 1.5, "", "", "", "", 1),  // L7 duplicata deliberada (N = 1)
+    linhaPlan("A4", "y", 0, d(2026, 6, 1), "", "obs 2", "metros", 6, 1.6),                     // L8 atual
+    linhaPlan("A5", "sem preco", 0, d(2026, 1, 1), "", "", "metros", 6, 0, "", ""),            // L9 sem preço
+    linhaPlan("A6", "vencida", 0, d(2026, 1, 1), d(2026, 11, 30), "", "metros", 6, 3),         // L10 vencida
+    linhaPlan("A7", "com codigo", 0, d(2026, 2, 1), "", "", "metros", 6, 1.2, "", "", "", "12g"), // L11 código na Q, peso
+    linhaPlan("A8", "texto", 0, d(2026, 2, 1), "", "", "metros", 6, "R$ 0,89", "R$ 0,90"),     // L12 preço em texto
+    linhaPlan("A9", "ja", 0, d(2026, 1, 1), "", "", "metros", 6, 1),                           // L13 atual de item já renovado
+    linhaPlan("A9", "ja", 0, d(2027, 1, 1), "", "", "metros", 6, 0.96),                        // L14 renovação já feita
+    linhaPlan("A10", "(cad.tear pol.)", 0, d(2026, 1, 1), "", "", "metros", 100, 1),           // L15 cadarço como metros/100
+    linhaPlan("A11", "preto", 0, d(2026, 1, 1), "", "", "metros", 6, 1),                       // L16 variante por descrição
+    linhaPlan("A11", "cores", 0, d(2026, 1, 1), "", "", "metros", 6, 1.3),                     // L17 outra variante
+    linhaPlan("", "linha sem referencia", 0, d(2026, 1, 1), "", "", "metros", 6, 1)            // L18 ignorada
+  ]);
+  aba.getRange(11, Q).setValue("006459141").setNumberFormat("@");
+  const antes = JSON.stringify(aba.v);
+
+  // prévia: nada muda nas abas de cliente
+  let r = sb.revisarReajuste();
+  ok(r.ok && !r.aplicado && JSON.stringify(aba.v) === antes, "revisar não altera a aba do cliente");
+  const pv = planilha.abas["PREVIA REAJUSTE"];
+  ok(pv && pv.getLastRow() === r.previa.length + 1 && pv.congeladas === 1, "prévia gravada na aba PREVIA REAJUSTE");
+  const sit = l => (r.previa.find(p => p[2] === l) || [])[8];
+  ok(["renovar", "renovar", "renovar", "renovar", "renovar", "renovar", "renovar", "renovar", "renovar", "renovar"]
+      .every((s, i) => sit([2, 4, 6, 7, 8, 11, 12, 15, 16, 17][i]) === s), "itens ativos: renovar");
+  ok(sit(5) === "não renovada" && sit(9) === "sem preço" && sit(13) === "já renovada" && !sit(3) && !sit(10) && !sit(14) && !sit(18),
+    "custo legado / sem preço / já renovada / antiga / vencida / sem referência");
+  ok(r.total === 10 && r.resumo[0].novas === 10 && r.resumo[0].naoRenovadas === 1 && r.resumo[0].semPreco === 1 && r.resumo[0].jaRenovadas === 1,
+    "resumo da prévia: " + JSON.stringify(r.resumo[0]));
+  const pl2 = r.previa.find(p => p[2] === 2);
+  ok(pl2[1] === "RS · BA · CE · MG" && pl2[9] === 1 && pl2[10] === 0.96 && pl2[11] === 0.97 && pl2[12] === 0.93 && pl2[13] === "" && pl2[14] === "",
+    "prévia: rótulos e preço atual → novo por coluna: " + JSON.stringify(pl2));
+  ok(/unidade metros/.test(r.previa.find(p => p[2] === 15)[17]), "prévia avisa cadarço com unidade metros");
+  ok(/31\/03\/2027/.test(r.previa.find(p => p[2] === 4)[17]), "prévia avisa fim mantido");
+
+  // aplicar
+  const ultimaAntes = aba.getLastRow();
+  aba.limiteLinhas = ultimaAntes; // aba "cheia": o bloco novo exige inserir linhas
+  r = sb.aplicarReajuste();
+  ok(r.ok && r.aplicado && r.total === 10, "aplicar: " + JSON.stringify(r.resumo));
+  ok(aba.linhasInseridas === 10 && aba.getLastRow() === ultimaAntes + 10, "linhas novas no fim (com inserção de linhas na aba cheia)");
+  ok(aba.chamadasRangeList === 1, "fins gravados numa única lista de intervalos");
+  const nova = l => aba.v[ultimaAntes + [2, 4, 6, 7, 8, 11, 12, 15, 16, 17].indexOf(l)]; // ordem da planilha
+  const c = (row, j) => row[j];
+  let n = nova(2);
+  ok(c(n, 0) === "A1" && c(n, 1) === "fita" && dia(c(n, 3)) === "01/01/2027" && hora(c(n, 3)) === "12:00" && c(n, 4) === ""
+    && c(n, 5) === "obs a1" && c(n, 6) === "metros" && c(n, 7) === 6 && c(n, 8) === 0.96 && c(n, 9) === 0.93 && c(n, 10) === "" && c(n, 13) === "",
+    "linha nova copia os dados com preço novo e início 01/01/2027: " + JSON.stringify(n));
+  ok(aba.fmt[(ultimaAntes + 1) + ",4"] === "dd/MM/yyyy" && aba.fmt[(ultimaAntes + 1) + ",5"] === "dd/MM/yyyy", "formato de data nas linhas novas");
+  ok(dia(aba.v[1][4]) === "31/12/2026" && hora(aba.v[1][4]) === "12:00" && aba.fmt["2,5"] === "dd/MM/yyyy", "linha atual encerrada em 31/12/2026");
+  ok(aba.v[2][4] === "" && aba.v[4][4] === "" && aba.v[8][4] === "" && dia(aba.v[9][4]) === "30/11/2026",
+    "versão antiga, custo legado, sem preço e vencida: intocadas");
+  n = nova(4);
+  ok(c(n, 7) === "100cm" && c(n, 8) === 9.64 && dia(c(n, 4)) === "31/03/2027" && dia(aba.v[3][4]) === "31/12/2026",
+    "fim depois da véspera: linha nova mantém o fim; R$ 10,00 → 9,64");
+  ok(c(nova(6), 6) === "PAR" && c(nova(6), 8) === 2.12 && c(nova(6), 13) === "", "unidade legada copiada como está; custo legado da N não vai para a linha nova");
+  ok(c(nova(7), 13) === 1 && c(nova(7), 5) === "obs 1" && c(nova(8), 13) === "" && c(nova(8), 8) === 1.54, "duplicata deliberada (N = 1) renovada com a marca");
+  n = nova(11);
+  ok(c(n, 12) === "12g" && aba.getRange(ultimaAntes + 6, Q).getValue() === "006459141" && aba.getRange(ultimaAntes + 6, Q).getNumberFormat() === "@",
+    "peso e código do cliente (coluna Q, formato texto) copiados");
+  ok(c(nova(12), 8) === 0.86 && c(nova(12), 9) === 0.87, "preço em texto (R$ 0,89) vira número reajustado");
+  ok(dia(aba.v[12][4]) === "31/12/2026" && aba.v.filter(l => l[0] === "A9").length === 2, "item já renovado: só encerra a atual, sem linha nova");
+  ok(c(nova(16), 8) === 0.96 && c(nova(17), 8) === 1.25, "variantes por descrição renovadas cada uma");
+  const logs = planilha.abas.LOG.v.filter(l => l[2] === "REAJUSTE");
+  ok(logs.length === 1 && /REAJ CLIENTE \| 10 linha\(s\) nova\(s\) a partir de 01\/01\/2027 \(-3\.65%\) · 11 vigência\(s\) encerrada\(s\) em 31\/12\/2026/.test(logs[0][3]),
+    "LOG REAJUSTE: " + (logs[0] || [])[3]);
+
+  // rodar de novo não duplica nada
+  const depois = JSON.stringify(aba.v);
+  r = sb.aplicarReajuste();
+  ok(r.ok && r.total === 0 && r.resumo[0].jaRenovadas === 11 && JSON.stringify(aba.v) === depois, "segunda execução: nada novo, nada muda");
+
+  // configuração inválida e execução concorrente
+  ok(!sb._reajusteEmMassa(true, 0, "2027-01-01").ok && !sb._reajusteEmMassa(true, -3.65, "2027-02-31").ok, "configuração inválida recusada");
+  sb.travado = true;
+  ok(!sb.aplicarReajuste().ok, "outra execução em andamento: recusa");
+  sb.travado = false;
+  aba.limiteLinhas = 0;
 });
 
 console.log(`\n${total - falhas}/${total} verificações OK`);

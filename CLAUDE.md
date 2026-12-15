@@ -166,6 +166,22 @@ Regras (`_reajusteAba`):
 
 **Validação:** seção 7 do `amostras/verifica_datas.js` (30 verificações: arredondamento, prévia sem alterar a aba, linhas novas/fins, fim mantido, custo legado, duplicata com N = 1, código na Q, preço em texto, item já renovado, variantes por descrição, aba cheia, LOG, segunda execução sem mudança, configuração inválida, trava).
 
+### Ajuste RS/RS = RS/CE + % (`revisarAjusteRsRs` / `aplicarAjusteRsRs`)
+
+Versão 1.8.0. Iguala a coluna J (RS/RS) de um cliente "preço duplo" a `RS/CE × (1 + %/100)` em **todas** as linhas — decisão do usuário (12/2026): a DAKOTA tinha 185 de 233 linhas fora dos 14% (130 no critério antigo "RS/CE = RS/RS − 10%", ~+11,1%). Constantes no `Codigo.gs`: `AJUSTE_RSRS_ABA` (`"DAKOTA CLIENTE"`) e `AJUSTE_RSRS_PCT` (`14`). Rodar **no editor do Apps Script** (sem token), fora do expediente:
+
+1. **`revisarAjusteRsRs()`** — não grava; o log de execução lista `L<linha> <ref> <medida>: atual -> novo` e o resumo.
+2. **`aplicarAjusteRsRs()`** — copia a aba para `BACKUP <aba> <aaaa-MM-dd HHmm>` (nome não termina em ` CLIENTE`, então não vira cliente) e grava só as células J que mudam (`getRangeList` por valor). Log `AJUSTE_RSRS`.
+
+Regras (`_ajusteRsRs(aplicar, nomeAba, pct)`):
+- Toda linha com referência e RS/CE (coluna I) > 0, **inclusive vencida/superada**. Novo J = `_precoReajustado(I, pct)` (centavo mais próximo, metade para cima, conta inteira).
+- J abaixo sobe, J acima **baixa**, J vazio/zero é **preenchido**, J igual fica. Linha sem RS/CE ou sem referência não muda. Preço em texto (`R$ 0,63`) é lido por `_pN`. A coluna I não é tocada; T1 também não (já é 14 na DAKOTA).
+- Recusa aba inexistente e cliente fora de `CLIENTES_PRECO_DUPLO`. Rodar de novo não muda nada nem cria outra cópia.
+- **Ordem com o reajuste em massa**: rodar **antes** de `revisarReajuste()`/`aplicarReajuste()` — o reajuste aplica o % em cada coluna separadamente e não recalcula J a partir de I.
+- **Snapshot DAKOTA 12/2026**: 181 sobem, 3 baixam (`J31186` 1,45→1,44, `M16261` 1,15→1,14, `M41495` 0,55→0,50), 1 preenchido (`M/EXP 60mm` → 12,48), 48 já conferiam.
+
+**Validação:** seção 8 do `amostras/verifica_datas.js` (10 verificações: prévia sem alterar, contagem, valores, coluna I intacta, cópia de segurança, LOG, segunda execução, recusa de cliente comum, snapshot real da DAKOTA).
+
 ### Correção automática de largura no cadastro (pares/peças)
 
 Para evitar famílias de variantes indistinguíveis (caso real `M21020` da RAMARIM: 6mm e 8mm só na descrição), `salvarRef` no frontend corrige o cadastro de itens `pares`/`pecas` cuja referência **não** termina com sufixo de largura (`extrairVarianteMm`): se a Descrição ou Observações mencionam a largura, ela é anexada à referência (ex.: ref `M21020` + desc `...6mm...` → salva como `M21020 6MM`) e o usuário é avisado no toast. Regras do extrator (`cadExtrairMmTexto`, calibrado com as tabelas reais):
@@ -336,7 +352,7 @@ Helpers no topo do `Codigo.gs` (bloco "DATAS"):
 - **Limitação:** a assinatura só prova a última gravação — a correção devolve **1 dia**. Linha salva N vezes recuou N dias: o relatório avisa quando a referência aparece gravada mais de uma vez no LOG (`gravada N vezes pelo app`), para conferir à mão. Linha cuja correção deixaria Fim antes do Início é pulada e listada. Com fusos de script e planilha diferentes, `corrigir` recusa.
 - Editar uma linha deslocada **antes** do reparo regrava o dia errado já ao meio-dia (perde a assinatura) — por isso rodar logo após publicar.
 
-**Validação:** `node amostras/verifica_datas.js` carrega o `Codigo.gs` real com uma planilha simulada em `America/Sao_Paulo` (94 verificações: cadastrar + editar 3× mantém a data, "Atualizar preço" deixa Fim na véspera, conflito no mesmo dia, reparo só nas células com a assinatura, idempotência, fusos diferentes; a coluna Q — ver "Coluna Q — código do cliente"; e o reajuste em massa — ver "Reajuste em massa"). Rodado contra o `Codigo.gs` da 1.1.1, reproduz o recuo (06/04 → 05/04 → 04/04 → 03/04).
+**Validação:** `node amostras/verifica_datas.js` carrega o `Codigo.gs` real com uma planilha simulada em `America/Sao_Paulo` (104 verificações: cadastrar + editar 3× mantém a data, "Atualizar preço" deixa Fim na véspera, conflito no mesmo dia, reparo só nas células com a assinatura, idempotência, fusos diferentes; a coluna Q — ver "Coluna Q — código do cliente"; o reajuste em massa — ver "Reajuste em massa"; e o ajuste RS/RS — ver "Ajuste RS/RS = RS/CE + %"). Rodado contra o `Codigo.gs` da 1.1.1, reproduz o recuo (06/04 → 05/04 → 04/04 → 03/04).
 
 ---
 

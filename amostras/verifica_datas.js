@@ -61,6 +61,8 @@ class Aba {
   setFrozenRows(n) { this.congeladas = n; return this; }
   getDataRange() { return new Intervalo(this, 1, 1, Math.max(1, this.getLastRow()), Math.max(1, this.getLastColumn())); }
   appendRow(l) { const r = this.getLastRow() + 1; l.forEach((x, i) => this._set(r, i + 1, x)); if (this.limiteLinhas && r > this.limiteLinhas) this.limiteLinhas = r; return this; }
+  copyTo(ss) { const c = new Aba("Cópia de " + this.nome); c.v = this.v.map(l => l.slice()); ss.abas[c.nome] = c; return c; }
+  setName(n) { delete planilha.abas[this.nome]; this.nome = n; planilha.abas[n] = this; return this; }
 }
 class Intervalo {
   constructor(aba, r, c, nr, nc) { Object.assign(this, { aba, r, c, nr, nc }); }
@@ -97,7 +99,7 @@ planilha.abas.VENDEDORES = new Aba("VENDEDORES", [["ID", "Nome", "Senha", "Clien
 const logger = [];
 const sb = {
   console, Math, Date, JSON, parseInt, parseFloat, isNaN, RegExp, String, Number, Array, Object, Boolean, Intl, Error,
-  SpreadsheetApp: { getActiveSpreadsheet: () => planilha },
+  SpreadsheetApp: { getActiveSpreadsheet: () => planilha, flush() {} },
   Session: { getScriptTimeZone: () => TZ },
   Utilities: { formatDate: (d, tz, pat) => {
     if (!(d instanceof Date) || isNaN(d.getTime())) throw new Error("Invalid argument");
@@ -385,6 +387,54 @@ secao("reajuste em massa: prévia, linhas novas, fim das atuais, idempotência",
   ok(!sb.aplicarReajuste().ok, "outra execução em andamento: recusa");
   sb.travado = false;
   aba.limiteLinhas = 0;
+});
+
+secao("ajuste RS/RS = RS/CE + 14% (revisarAjusteRsRs / aplicarAjusteRsRs)", () => {
+  const nome = "DAKOTA CLIENTE";
+  const aba = novaAba(nome, [
+    linhaPlan("250", "abaixo", 0, "15/06/2021", "", "", "PAR", "100cm", 1.3, 1.44),
+    linhaPlan("M41495", "acima", 0, "27/10/2020", "", "", "METRO", "10mm", 0.44, 0.55),
+    linhaPlan("M/EXP", "sem RS/RS", 0, "25/01/2021", "", "", "METRO", "60mm", 10.95, ""),
+    linhaPlan("M16214", "ja confere (meio centavo)", 0, "23/04/2026", "", "", "PAR", "100cm", 0.75, 0.86),
+    linhaPlan("TXT", "preco em texto", 0, "01/01/2025", "", "", "METRO", "5mm", "R$ 0,63", "R$ 0,70"),
+    linhaPlan("SEMBASE", "sem RS/CE", 0, "01/01/2025", "", "", "METRO", "5mm", "", 1.11),
+    linhaPlan("VENC", "vencida", 0, "08/11/2023", "10/11/2023", "", "PAR", "100cm", 1.32, 1.46),
+    linhaPlan("", "linha sem referencia", 0, "", "", "", "", "", 1, 1)
+  ]);
+  const antes = JSON.stringify(aba.v);
+  let r = sb.revisarAjusteRsRs();
+  ok(r.ok && !r.aplicado && JSON.stringify(aba.v) === antes && !planilha.getSheets().some(a => /^BACKUP /.test(a.getName())),
+    "prévia não altera nada nem cria cópia");
+  ok(r.cont.subiu === 3 && r.cont.baixou === 1 && r.cont.preenchido === 1 && r.cont.jaOk === 1 && r.cont.semBase === 1,
+    "contagem: 3 sobem, 1 baixa, 1 preenchido, 1 já confere, 1 sem RS/CE");
+  r = sb.aplicarAjusteRsRs();
+  const J = l => aba.getRange(l, 10).getValue();
+  ok(r.ok && J(2) === 1.48 && J(3) === 0.5 && J(4) === 12.48 && J(5) === 0.86 && J(6) === 0.72 && J(7) === 1.11 && J(8) === 1.5 && J(9) === 1,
+    "J = I × 1,14 ao centavo (abaixo sobe, acima baixa, vazio preenche, texto lido, sem RS/CE e sem referência intactos, vencida ajustada)");
+  ok(aba.getRange(6, 9).getValue() === "R$ 0,63" && aba.getRange(2, 9).getValue() === 1.3, "coluna RS/CE não é alterada");
+  const bkp = planilha.getSheetByName(r.backup);
+  ok(/^BACKUP DAKOTA CLIENTE \d{4}-\d{2}-\d{2} \d{4}$/.test(r.backup) && bkp && JSON.stringify(bkp.v) === antes && !/ CLIENTE$/.test(r.backup),
+    "cópia de segurança com os valores antigos e nome fora do padrão ' CLIENTE'");
+  ok(planilha.getSheetByName("LOG").v.some(l => l[2] === "AJUSTE_RSRS"), "LOG AJUSTE_RSRS");
+  const depois = JSON.stringify(aba.v), nAbas = planilha.getSheets().length;
+  r = sb.aplicarAjusteRsRs();
+  ok(r.ok && r.itens.length === 0 && JSON.stringify(aba.v) === depois && planilha.getSheets().length === nAbas, "segunda execução: nada muda, sem cópia nova");
+  novaAba("DASS CLIENTE", [linhaPlan("M1", "x", 0, "01/01/2025", "", "", "METRO", "5mm", 1, 1)]);
+  ok(!sb._ajusteRsRs(true, "DASS CLIENTE", 14).ok && !sb._ajusteRsRs(true, "XYZ CLIENTE", 14).ok, "recusa cliente que não é preço duplo e aba inexistente");
+
+  // snapshot real da DAKOTA (12/2026), se estiver na raiz
+  const csv = path.join(__dirname, "..", "tabela de preços - DAKOTA CLIENTE (1).csv");
+  if (fs.existsSync(csv)) {
+    const campos = l => { const o = []; let c = "", q = false; for (const ch of l) { if (ch === '"') { q = !q; continue; } if (ch === "," && !q) { o.push(c); c = ""; continue; } c += ch; } o.push(c); return o; };
+    const linhas = fs.readFileSync(csv, "utf8").split(/\r?\n/).filter(Boolean).slice(1).map(campos)
+      .map(c => linhaPlan(c[0], c[1], 0, c[3], c[4], c[5], c[6], c[7], c[8], c[9]));
+    planilha.abas[nome] = new Aba(nome, [CABECALHO].concat(linhas));
+    r = sb.revisarAjusteRsRs();
+    ok(r.cont.subiu === 181 && r.cont.baixou === 3 && r.cont.preenchido === 1 && r.cont.jaOk === 48,
+      `snapshot DAKOTA: 181 sobem, 3 baixam, 1 preenchido, 48 já conferem (obtido ${JSON.stringify(r.cont)})`);
+    const l25 = r.itens.find(x => x.linha === 25), l146 = r.itens.find(x => x.linha === 146);
+    ok(l25 && l25.novo === 12.48 && l146 && l146.novo === 0.5, "snapshot DAKOTA: M/EXP 60mm 12,48 · M41495 0,55 → 0,50");
+  }
 });
 
 console.log(`\n${total - falhas}/${total} verificações OK`);

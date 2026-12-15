@@ -2,8 +2,8 @@
 // TABELA DE PREÇOS MARFIM — Google Apps Script Backend
 // ============================================================
 
-const VERSAO = "1.7.0";
-const VERSAO_DATA = "11/12/2026";
+const VERSAO = "1.8.0";
+const VERSAO_DATA = "15/12/2026";
 const SHEET_ID = SpreadsheetApp.getActiveSpreadsheet().getId();
 const SUFIXO_CLIENTE = " CLIENTE";
 const ABA_VENDEDORES = "VENDEDORES";
@@ -2160,6 +2160,74 @@ function _gravarPreviaReajuste(ss, linhas) {
   aba.getRange(1, 1, 1, cab.length).setFontWeight("bold");
   aba.setFrozenRows(1);
   if (linhas.length) aba.getRange(2, 10, linhas.length, 8).setNumberFormat("0.00");
+}
+
+// ============================================================
+// AJUSTE RS/RS = RS/CE + AJUSTE_RSRS_PCT (cliente "preço duplo") — rodar no
+// editor do Apps Script (sem token), fora do expediente:
+//   1) revisarAjusteRsRs() — só lista no log (linha, referência, atual → novo).
+//   2) aplicarAjusteRsRs() — copia a aba para "BACKUP <aba> <data hora>" e grava
+//      só as células da coluna J que mudam.
+// Toda linha com RS/CE (coluna I) > 0, inclusive vencida/superada: J passa a ser
+// I × (1 + %/100), arredondado ao centavo (metade para cima, conta em inteiros —
+// _precoReajustado). J vazio é preenchido; J acima ou abaixo é corrigido; linha
+// sem RS/CE fica como está. Rodar de novo não muda nada (tudo já confere).
+// ============================================================
+const AJUSTE_RSRS_ABA = "DAKOTA CLIENTE";
+const AJUSTE_RSRS_PCT = 14;
+
+function revisarAjusteRsRs() {
+  return _ajusteRsRs(false, AJUSTE_RSRS_ABA, AJUSTE_RSRS_PCT);
+}
+
+function aplicarAjusteRsRs() {
+  return _ajusteRsRs(true, AJUSTE_RSRS_ABA, AJUSTE_RSRS_PCT);
+}
+
+function _ajusteRsRs(aplicar, nomeAba, pct) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const aba = ss.getSheetByName(nomeAba);
+  if (!aba) return _ajusteRsRsErro("Aba não encontrada: " + nomeAba);
+  if (!_ehPrecoDuplo(nomeAba)) return _ajusteRsRsErro(nomeAba + " não é cliente de preço duplo (CLIENTES_PRECO_DUPLO).");
+  if (!isFinite(Number(pct)) || Number(pct) <= -100) return _ajusteRsRsErro("Percentual inválido: " + pct);
+  const n = aba.getLastRow() - 1;
+  if (n < 1) return _ajusteRsRsErro("A aba " + nomeAba + " está vazia.");
+
+  const dados = aba.getRange(2, 1, n, 10).getValues();
+  const porValor = {};
+  const itens = [];
+  const cont = { subiu: 0, baixou: 0, preenchido: 0, jaOk: 0, semBase: 0 };
+
+  dados.forEach((r, i) => {
+    if (!String(r[0]).trim()) return;
+    const novo = _precoReajustado(r[8], pct);
+    if (novo === null) { cont.semBase++; return; }
+    const atual = _pN(r[9]);
+    const cAtual = Math.round(atual * 100), cNovo = Math.round(novo * 100);
+    if (cAtual === cNovo) { cont.jaOk++; return; }
+    cont[atual <= 0 ? "preenchido" : cAtual < cNovo ? "subiu" : "baixou"]++;
+    (porValor[novo] = porValor[novo] || []).push("J" + (i + 2));
+    itens.push({ linha: i + 2, ref: String(r[0]), medida: String(r[7]), atual: atual > 0 ? atual : null, novo });
+  });
+
+  const resumo = `${nomeAba} | RS/RS = RS/CE ${pct > 0 ? "+" : ""}${pct}% | subiram ${cont.subiu} · baixaram ${cont.baixou}` +
+    ` · preenchidos ${cont.preenchido} · já conferiam ${cont.jaOk} · sem RS/CE ${cont.semBase}`;
+  let backup = "";
+  if (aplicar && itens.length) {
+    backup = "BACKUP " + nomeAba + " " + Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd HHmm");
+    aba.copyTo(ss).setName(backup);
+    Object.keys(porValor).forEach(v => aba.getRangeList(porValor[v]).setValue(Number(v)));
+    SpreadsheetApp.flush();
+    _log("SISTEMA", "AJUSTE_RSRS", resumo);
+  }
+  Logger.log((aplicar ? "APLICADO: " : "PRÉVIA (nada gravado): ") + resumo + (backup ? "\nCópia: " + backup : "") + "\n" +
+    itens.map(x => `L${x.linha} ${x.ref} ${x.medida}: ${x.atual === null ? "vazio" : x.atual.toFixed(2)} -> ${x.novo.toFixed(2)}`).join("\n"));
+  return { ok: true, aplicado: aplicar, resumo, cont, itens, backup };
+}
+
+function _ajusteRsRsErro(erro) {
+  Logger.log(erro);
+  return { ok: false, erro };
 }
 
 // ============================================================

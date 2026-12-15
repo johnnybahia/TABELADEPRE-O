@@ -292,6 +292,9 @@ secao("coluna Q (código do cliente): leitura, edição, renovar e atualizar pre
 
 // ---------- 7. reajuste em massa (revisarReajuste / aplicarReajuste) ----------
 secao("reajuste em massa: prévia, linhas novas, fim das atuais, idempotência", () => {
+  // regras do reajuste com início em 01/01/2027, todas as abas e sem observação
+  const rev = () => sb._reajusteEmMassa(false, -3.65, "2027-01-01");
+  const apl = () => sb._reajusteEmMassa(true, -3.65, "2027-01-01");
   const pr = sb._precoReajustado;
   ok(pr(0.68, -3.65) === 0.66 && pr(0.71, -3.65) === 0.68 && pr(3.7, -3.65) === 3.56 && pr(2.88, -3.65) === 2.77,
     "arredonda ao centavo mais próximo (planilha da simulação)");
@@ -327,7 +330,7 @@ secao("reajuste em massa: prévia, linhas novas, fim das atuais, idempotência",
   const antes = JSON.stringify(aba.v);
 
   // prévia: nada muda nas abas de cliente
-  let r = sb.revisarReajuste();
+  let r = rev();
   ok(r.ok && !r.aplicado && JSON.stringify(aba.v) === antes, "revisar não altera a aba do cliente");
   const pv = planilha.abas["PREVIA REAJUSTE"];
   ok(pv && pv.getLastRow() === r.previa.length + 1 && pv.congeladas === 1, "prévia gravada na aba PREVIA REAJUSTE");
@@ -347,7 +350,7 @@ secao("reajuste em massa: prévia, linhas novas, fim das atuais, idempotência",
   // aplicar
   const ultimaAntes = aba.getLastRow();
   aba.limiteLinhas = ultimaAntes; // aba "cheia": o bloco novo exige inserir linhas
-  r = sb.aplicarReajuste();
+  r = apl();
   ok(r.ok && r.aplicado && r.total === 10, "aplicar: " + JSON.stringify(r.resumo));
   ok(aba.linhasInseridas === 10 && aba.getLastRow() === ultimaAntes + 10, "linhas novas no fim (com inserção de linhas na aba cheia)");
   ok(aba.chamadasRangeList === 1, "fins gravados numa única lista de intervalos");
@@ -378,13 +381,13 @@ secao("reajuste em massa: prévia, linhas novas, fim das atuais, idempotência",
 
   // rodar de novo não duplica nada
   const depois = JSON.stringify(aba.v);
-  r = sb.aplicarReajuste();
+  r = apl();
   ok(r.ok && r.total === 0 && r.resumo[0].jaRenovadas === 11 && JSON.stringify(aba.v) === depois, "segunda execução: nada novo, nada muda");
 
   // configuração inválida e execução concorrente
   ok(!sb._reajusteEmMassa(true, 0, "2027-01-01").ok && !sb._reajusteEmMassa(true, -3.65, "2027-02-31").ok, "configuração inválida recusada");
   sb.travado = true;
-  ok(!sb.aplicarReajuste().ok, "outra execução em andamento: recusa");
+  ok(!apl().ok, "outra execução em andamento: recusa");
   sb.travado = false;
   aba.limiteLinhas = 0;
 });
@@ -476,6 +479,48 @@ secao("ajuste CE/CE = RS/CE + 16% (revisarAjusteCeCe / aplicarAjusteCeCe)", () =
     ok(r.cont.subiu === 2 && r.cont.baixou === 0 && r.cont.preenchido === 194 && r.cont.jaOk === 37,
       `snapshot DAKOTA: 2 sobem, 194 preenchidos, 37 já conferem (obtido ${JSON.stringify(r.cont)})`);
   }
+});
+
+secao("reajuste configurado (12/2026): desconto PIS/COFINS 3,65% só na DAKOTA a partir de 15/12/2026", () => {
+  ok(vm.runInContext("REAJUSTE_INICIO", sb) === "2026-12-15" && vm.runInContext("REAJUSTE_PERCENTUAL", sb) === -3.65
+    && vm.runInContext("REAJUSTE_OBS", sb) === "c/ desconto PIS/COFINS de 3,65%"
+    && JSON.stringify(vm.runInContext("REAJUSTE_ABAS", sb)) === '["DAKOTA CLIENTE"]', "constantes do reajuste");
+  const o = sb._obsReajuste;
+  ok(o("", "X") === "X" && o("obs", "X") === "obs · X" && o("obs · x", "X") === "obs · x" && o("obs", "") === "obs" && o(null, "") === null,
+    "observação: acrescenta no fim, sem repetir; sem texto fica igual");
+  const d = (a, m, dd) => new Date(a, m - 1, dd);
+  Object.keys(planilha.abas).forEach(n => { if (/ CLIENTE$/.test(n)) delete planilha.abas[n]; });
+  const dk = novaAba("DAKOTA CLIENTE", [
+    linhaPlan("M13499", "(cad.tranç.32fus.pol.bicol)", 0, d(2026, 7, 8), "", "", "PAR", "100cm", 1.15, 1.31, 1.33),       // L2 atual
+    linhaPlan("M13745", "(cad.tranç.32fu.pol.2 e 3fios pol.p/espula)", 0, d(2023, 11, 8), d(2023, 11, 10), "", "PAR", "100cm", 1.32, 1.5, 1.53), // L3 vencida
+    linhaPlan("M13745", "(cad.tranç.32fu.pol.2 e 3fios pol.p/espula)", 0, d(2023, 11, 8), "", "(desconto especial concedido) ", "PAR", "100cm", 0.98, 1.12, 1.14), // L4 atual c/ obs
+    linhaPlan("MFGP", "(fita pol.tear)", 0, d(2020, 12, 3), "", "", "METRO", "10mm", 0.41, 0.47, 0.48),                  // L5 superada
+    linhaPlan("MFGP", "(fita pol.tear)", 0, d(2026, 7, 8), "", "", "METRO", "10mm", 0.48, 0.55, 0.56)                    // L6 atual
+  ]);
+  const outro = novaAba("DASS CLIENTE", [linhaPlan("M1", "x", 0, d(2026, 1, 1), "", "", "metros", 6, 1, 1, 1)]);
+  const outroAntes = JSON.stringify(outro.v), dkAntes = JSON.stringify(dk.v);
+  let r = sb.revisarReajuste();
+  ok(r.ok && r.total === 3 && r.resumo.length === 1 && r.resumo[0].aba === "DAKOTA CLIENTE" && JSON.stringify(dk.v) === dkAntes,
+    "prévia: só a DAKOTA, 3 itens ativos, nada gravado");
+  const ultima = dk.getLastRow();
+  r = sb.aplicarReajuste();
+  ok(r.ok && r.total === 3 && r.inicio === "15/12/2026" && r.fim === "14/12/2026" && JSON.stringify(outro.v) === outroAntes,
+    "aplicar: 3 linhas novas a partir de 15/12/2026; outro cliente intocado");
+  const nv = dk.v.slice(ultima);
+  ok(nv.length === 3 && nv.every(l => dia(l[3]) === "15/12/2026" && l[4] === ""), "linhas novas com início 15/12/2026");
+  ok(nv[0][0] === "M13499" && nv[0][8] === 1.11 && nv[0][9] === 1.26 && nv[0][10] === 1.28 && nv[0][5] === "c/ desconto PIS/COFINS de 3,65%",
+    "M13499: 1,15/1,31/1,33 → 1,11/1,26/1,28 com a observação");
+  ok(nv[1][0] === "M13745" && nv[1][5] === "(desconto especial concedido) · c/ desconto PIS/COFINS de 3,65%" && nv[1][8] === 0.94,
+    "observação existente mantida, com o desconto no fim");
+  ok(nv[2][0] === "MFGP" && nv[2][8] === 0.46 && nv[2][9] === 0.53 && nv[2][10] === 0.54, "MFGP 10mm: 0,48/0,55/0,56 → 0,46/0,53/0,54");
+  ok(dia(dk.v[1][4]) === "14/12/2026" && dia(dk.v[3][4]) === "14/12/2026" && dia(dk.v[5][4]) === "14/12/2026"
+    && dia(dk.v[2][4]) === "10/11/2023" && dk.v[4][4] === "", "atuais encerradas em 14/12/2026; vencida e superada intocadas");
+  const depois = JSON.stringify(dk.v);
+  r = sb.aplicarReajuste();
+  ok(r.ok && r.total === 0 && JSON.stringify(dk.v) === depois, "segunda execução: nada muda (sem desconto em dobro)");
+  delete planilha.abas["DAKOTA CLIENTE"];
+  r = sb.revisarReajuste();
+  ok(!r.ok && /DAKOTA CLIENTE: aba de cliente não encontrada/.test(r.erros.join()), "aba da lista inexistente: erro, nada feito");
 });
 
 console.log(`\n${total - falhas}/${total} verificações OK`);

@@ -2,7 +2,7 @@
 // TABELA DE PREÇOS MARFIM — Google Apps Script Backend
 // ============================================================
 
-const VERSAO = "1.9.0";
+const VERSAO = "1.10.0";
 const VERSAO_DATA = "15/12/2026";
 const SHEET_ID = SpreadsheetApp.getActiveSpreadsheet().getId();
 const SUFIXO_CLIENTE = " CLIENTE";
@@ -1980,17 +1980,24 @@ function _repararDatasDeslocadas(aplicar) {
 // REAJUSTE_INICIO não ganha outra (a linha antiga só é encerrada). A linha nova é
 // gravada antes de encerrar a antiga: falha no meio nunca deixa item sem preço.
 // Rodar fora do expediente (salvar no app não usa trava).
+// REAJUSTE_OBS (opcional) é acrescentado ao fim das Observacoes da linha nova
+// (separado por " · ", sem repetir). REAJUSTE_ABAS (opcional) limita às abas
+// listadas; vazio = todas as abas de cliente.
+// 12/2026: desconto PIS/COFINS de 3,65% só na DAKOTA, a partir de 15/12/2026
+// (substituiu o reajuste de todos os clientes em 01/01/2027).
 // ============================================================
 const REAJUSTE_PERCENTUAL = -3.65;    // % sobre o preço atual; negativo = redução
-const REAJUSTE_INICIO = "2027-01-01"; // aaaa-mm-dd — DataInicio da linha nova
+const REAJUSTE_INICIO = "2026-12-15"; // aaaa-mm-dd — DataInicio da linha nova
+const REAJUSTE_OBS = "c/ desconto PIS/COFINS de 3,65%";
+const REAJUSTE_ABAS = ["DAKOTA CLIENTE"];
 const ABA_PREVIA_REAJUSTE = "PREVIA REAJUSTE";
 
 function revisarReajuste() {
-  return _reajusteEmMassa(false, REAJUSTE_PERCENTUAL, REAJUSTE_INICIO);
+  return _reajusteEmMassa(false, REAJUSTE_PERCENTUAL, REAJUSTE_INICIO, REAJUSTE_OBS, REAJUSTE_ABAS);
 }
 
 function aplicarReajuste() {
-  return _reajusteEmMassa(true, REAJUSTE_PERCENTUAL, REAJUSTE_INICIO);
+  return _reajusteEmMassa(true, REAJUSTE_PERCENTUAL, REAJUSTE_INICIO, REAJUSTE_OBS, REAJUSTE_ABAS);
 }
 
 // Preço reajustado em centavos exatos: valor (até 4 casas) × fator em centésimos
@@ -2009,7 +2016,7 @@ function _rotulosColunasPreco(nomeAba) {
   return _rotulosPrecoCliente(nomeAba) || (_ehPrecoDuplo(nomeAba) ? ["RS/CE", "RS/RS", "CE/CE", "-"] : ["RS", "BA", "CE", "MG"]);
 }
 
-function _reajusteEmMassa(aplicar, percentual, inicioTxt) {
+function _reajusteEmMassa(aplicar, percentual, inicioTxt, obs, nomesAbas) {
   const pct = Number(percentual);
   const inicio = _dataDoForm(inicioTxt);
   if (!inicio || !isFinite(pct) || pct === 0 || pct <= -100) {
@@ -2026,11 +2033,16 @@ function _reajusteEmMassa(aplicar, percentual, inicioTxt) {
     return { ok: false, erro };
   }
   try {
-    const abas = ss.getSheets().filter(s => s.getName().toUpperCase().endsWith(SUFIXO_CLIENTE.toUpperCase()));
+    let abas = ss.getSheets().filter(s => s.getName().toUpperCase().endsWith(SUFIXO_CLIENTE.toUpperCase()));
     const resumo = [], previa = [], erros = [];
+    const filtro = (nomesAbas || []).map(n => String(n).trim().toUpperCase()).filter(Boolean);
+    if (filtro.length) {
+      abas = abas.filter(a => filtro.indexOf(a.getName().toUpperCase()) >= 0);
+      filtro.filter(n => !abas.some(a => a.getName().toUpperCase() === n)).forEach(n => erros.push(`${n}: aba de cliente não encontrada`));
+    }
     for (const aba of abas) {
       let r;
-      try { r = _reajusteAba(aba, aplicar, pct, inicio, vespera); }
+      try { r = _reajusteAba(aba, aplicar, pct, inicio, vespera, obs); }
       catch (e) { erros.push(`${aba.getName()}: ${e.message}`); continue; }
       resumo.push(r.resumo);
       r.previa.forEach(l => previa.push(l));
@@ -2058,7 +2070,7 @@ function _reajusteEmMassa(aplicar, percentual, inicioTxt) {
 
 // Uma aba de cliente: escolhe as linhas ativas, monta as linhas novas e, ao
 // aplicar, grava em bloco (uma escrita para as novas, uma lista para os fins).
-function _reajusteAba(aba, aplicar, pct, inicio, vespera) {
+function _reajusteAba(aba, aplicar, pct, inicio, vespera, obs) {
   const nome = aba.getName();
   const cliente = nome.replace(/ CLIENTE$/i, "").trim();
   const resumo = { aba: nome, novas: 0, encerradas: 0, jaRenovadas: 0, semPreco: 0, naoRenovadas: 0 };
@@ -2118,7 +2130,7 @@ function _reajusteAba(aba, aplicar, pct, inicio, vespera) {
     const fimNova = x.dFim && x.dFim > nVesp ? _dataDoForm(row[4]) : "";
     if (fimNova) avisos.push(`vigência terminava em ${_fmtDia(row[4], "")}: a linha nova mantém esse fim`);
     const preco = (j, c) => (novos[j] !== null ? novos[j] : cel(row, c));
-    novas.push([row[0], cel(row, 1), preco(0, 2), inicio, fimNova, cel(row, 5), cel(row, 6), cel(row, 7),
+    novas.push([row[0], cel(row, 1), preco(0, 2), inicio, fimNova, _obsReajuste(cel(row, 5), obs), cel(row, 6), cel(row, 7),
                 preco(1, 8), preco(2, 9), preco(3, 10), preco(4, 11), cel(row, 12), marca === 1 ? 1 : ""]);
     origem.push(x);
     if (x.dFim !== nVesp) encerrar.push(x.linha);
@@ -2147,6 +2159,16 @@ function _reajusteAba(aba, aplicar, pct, inicio, vespera) {
   resumo.novas = novas.length;
   resumo.encerradas = encerrar.length;
   return { resumo, previa };
+}
+
+// Observacoes da linha nova: a atual + o texto do reajuste (" · " entre os dois),
+// sem repetir se já estiver lá. Sem texto de reajuste, fica como está.
+function _obsReajuste(atual, extra) {
+  const e = String(extra == null ? "" : extra).trim();
+  if (!e) return atual;
+  const o = String(atual == null ? "" : atual).trim();
+  if (o.toUpperCase().indexOf(e.toUpperCase()) >= 0) return o;
+  return o ? o + " · " + e : e;
 }
 
 function _gravarPreviaReajuste(ss, linhas) {

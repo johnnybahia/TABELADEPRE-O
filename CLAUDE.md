@@ -83,7 +83,7 @@ Para as datas gravadas com o erro de fuso até a 1.1.1 (recuavam 1 dia a cada sa
 
 Recusa copiar entre modelos de preço diferentes (cliente comum × cliente "preço duplo"), porque T1/U1/V1 têm papéis distintos nos dois. Idempotente; log `COPIAR_CONFIG_CLIENTE`.
 
-Atalho pronto: **`configurarAnigerComoDakota()`** — configura `ANIGER CLIENTE` a partir de `DAKOTA CLIENTE` (preço duplo: base RS/CE na coluna I, RS/RS e CE/CE = +14% via T1/U1). Exige `"ANIGER"` em `CLIENTES_PRECO_DUPLO` — já incluído.
+Atalho pronto: **`configurarAnigerComoDakota()`** — configura `ANIGER CLIENTE` a partir de `DAKOTA CLIENTE` (preço duplo: base RS/CE na coluna I, RS/RS = +14% e CE/CE = +16% via T1/U1 — U1 era 14 até a 1.9.0). Exige `"ANIGER"` em `CLIENTES_PRECO_DUPLO` — já incluído.
 
 Nada além disso é necessário no código para um cliente novo do modelo **por estado**: `getClientes` descobre automaticamente qualquer aba terminada em ` CLIENTE` e esse é o comportamento padrão. Para o modelo **preço duplo** é obrigatório também incluir o nome do cliente (sem o sufixo ` CLIENTE`) em `CLIENTES_PRECO_DUPLO` no `Codigo.gs` — é ele que troca o papel das colunas I/J/K, os rótulos da interface e a regra de "preço atual". Em ambos os casos, falta ainda dar acesso ao vendedor na coluna D da aba `VENDEDORES` (ou `*` para admins).
 
@@ -166,21 +166,22 @@ Regras (`_reajusteAba`):
 
 **Validação:** seção 7 do `amostras/verifica_datas.js` (30 verificações: arredondamento, prévia sem alterar a aba, linhas novas/fins, fim mantido, custo legado, duplicata com N = 1, código na Q, preço em texto, item já renovado, variantes por descrição, aba cheia, LOG, segunda execução sem mudança, configuração inválida, trava).
 
-### Ajuste RS/RS = RS/CE + % (`revisarAjusteRsRs` / `aplicarAjusteRsRs`)
+### Ajuste RS/RS e CE/CE sobre o RS/CE (`revisarAjusteRsRs`/`aplicarAjusteRsRs`, `revisarAjusteCeCe`/`aplicarAjusteCeCe`)
 
-Versão 1.8.0. Iguala a coluna J (RS/RS) de um cliente "preço duplo" a `RS/CE × (1 + %/100)` em **todas** as linhas — decisão do usuário (12/2026): a DAKOTA tinha 185 de 233 linhas fora dos 14% (130 no critério antigo "RS/CE = RS/RS − 10%", ~+11,1%). Constantes no `Codigo.gs`: `AJUSTE_RSRS_ABA` (`"DAKOTA CLIENTE"`) e `AJUSTE_RSRS_PCT` (`14`). Rodar **no editor do Apps Script** (sem token), fora do expediente:
+Versões 1.8.0 (RS/RS) e 1.9.0 (CE/CE). Igualam uma coluna de preço de um cliente "preço duplo" a `RS/CE × (1 + %/100)` em **todas** as linhas — decisão do usuário (12/2026). Na DAKOTA: RS/RS = **+14%** (185 de 233 linhas estavam fora, 130 no critério antigo "RS/CE = RS/RS − 10%", ~+11,1%) e CE/CE = **+16%** (37 das 39 linhas com CE/CE já estavam em 16%, embora U1 dissesse 14; as outras 194 estavam vazias e passam a ter preço). Constantes no `Codigo.gs`: `AJUSTE_RSRS_ABA`/`AJUSTE_RSRS_PCT` (`"DAKOTA CLIENTE"`, `14`) e `AJUSTE_CECE_ABA`/`AJUSTE_CECE_PCT` (`"DAKOTA CLIENTE"`, `16`); colunas em `AJUSTE_COLUNAS_DUPLO` (`rsrs` = J/T1, `cece` = K/U1). Rodar **no editor do Apps Script** (sem token), fora do expediente:
 
-1. **`revisarAjusteRsRs()`** — não grava; o log de execução lista `L<linha> <ref> <medida>: atual -> novo` e o resumo.
-2. **`aplicarAjusteRsRs()`** — copia a aba para `BACKUP <aba> <aaaa-MM-dd HHmm>` (nome não termina em ` CLIENTE`, então não vira cliente) e grava só as células J que mudam (`getRangeList` por valor). Log `AJUSTE_RSRS`.
+1. **`revisarAjusteRsRs()`** / **`revisarAjusteCeCe()`** — não gravam; o log de execução lista `L<linha> <ref> <medida>: atual -> novo` e o resumo (inclusive a troca da T1/U1, se houver).
+2. **`aplicarAjusteRsRs()`** / **`aplicarAjusteCeCe()`** — copiam a aba para `BACKUP <aba> <aaaa-MM-dd HHmm>` (nome não termina em ` CLIENTE`, então não vira cliente), gravam só as células que mudam (`getRangeList` por valor) e gravam o % na célula de variação (T1/U1) — é ela que o formulário usa (`autoFillEstados`) para preencher RS/RS e CE/CE de itens novos. Log `AJUSTE_RSRS` / `AJUSTE_CECE`.
 
-Regras (`_ajusteRsRs(aplicar, nomeAba, pct)`):
-- Toda linha com referência e RS/CE (coluna I) > 0, **inclusive vencida/superada**. Novo J = `_precoReajustado(I, pct)` (centavo mais próximo, metade para cima, conta inteira).
-- J abaixo sobe, J acima **baixa**, J vazio/zero é **preenchido**, J igual fica. Linha sem RS/CE ou sem referência não muda. Preço em texto (`R$ 0,63`) é lido por `_pN`. A coluna I não é tocada; T1 também não (já é 14 na DAKOTA).
-- Recusa aba inexistente e cliente fora de `CLIENTES_PRECO_DUPLO`. Rodar de novo não muda nada nem cria outra cópia.
-- **Ordem com o reajuste em massa**: rodar **antes** de `revisarReajuste()`/`aplicarReajuste()` — o reajuste aplica o % em cada coluna separadamente e não recalcula J a partir de I.
-- **Snapshot DAKOTA 12/2026**: 181 sobem, 3 baixam (`J31186` 1,45→1,44, `M16261` 1,15→1,14, `M41495` 0,55→0,50), 1 preenchido (`M/EXP 60mm` → 12,48), 48 já conferiam.
+Regras (`_ajusteColunaDuplo(aplicar, nomeAba, alvo, pct)`; `_ajusteRsRs` = alvo `rsrs`):
+- Toda linha com referência e RS/CE (coluna I) > 0, **inclusive vencida/superada**. Novo valor = `_precoReajustado(I, pct)` (centavo mais próximo, metade para cima, conta inteira).
+- Abaixo sobe, acima **baixa**, vazio/zero é **preenchido**, igual fica. Linha sem RS/CE ou sem referência não muda. Preço em texto (`R$ 0,63`) é lido por `_pN`. A coluna I e a outra coluna de preço não são tocadas.
+- Recusa aba inexistente, coluna inválida e cliente fora de `CLIENTES_PRECO_DUPLO`. Rodar de novo não muda nada nem cria outra cópia (preços já certos e só T1/U1 diferente: regrava só a célula, sem cópia).
+- **Ordem com o reajuste em massa**: rodar **antes** de `revisarReajuste()`/`aplicarReajuste()` — o reajuste aplica o % em cada coluna separadamente e não recalcula J/K a partir de I.
+- **Snapshot DAKOTA 12/2026** — RS/RS: 181 sobem, 3 baixam (`J31186` 1,45→1,44, `M16261` 1,15→1,14, `M41495` 0,55→0,50), 1 preenchido (`M/EXP 60mm` → 12,48), 48 já conferiam. CE/CE: 194 preenchidos, 2 sobem (`M12026` L31 1,30→1,44; `MTM 380MM` L229 68,14→69,37), 37 já conferiam.
+- **Efeito na conferência**: item que antes dava `SEM_PRECO` na modalidade CE/CE passa a ser conferido pelo preço preenchido.
 
-**Validação:** seção 8 do `amostras/verifica_datas.js` (10 verificações: prévia sem alterar, contagem, valores, coluna I intacta, cópia de segurança, LOG, segunda execução, recusa de cliente comum, snapshot real da DAKOTA).
+**Validação:** seções 8 e 9 do `amostras/verifica_datas.js` (19 verificações: prévia sem alterar, contagem, valores, outras colunas intactas, cópia de segurança, T1/U1, LOG, segunda execução, recusas, snapshot real da DAKOTA).
 
 ### Correção automática de largura no cadastro (pares/peças)
 
@@ -352,7 +353,7 @@ Helpers no topo do `Codigo.gs` (bloco "DATAS"):
 - **Limitação:** a assinatura só prova a última gravação — a correção devolve **1 dia**. Linha salva N vezes recuou N dias: o relatório avisa quando a referência aparece gravada mais de uma vez no LOG (`gravada N vezes pelo app`), para conferir à mão. Linha cuja correção deixaria Fim antes do Início é pulada e listada. Com fusos de script e planilha diferentes, `corrigir` recusa.
 - Editar uma linha deslocada **antes** do reparo regrava o dia errado já ao meio-dia (perde a assinatura) — por isso rodar logo após publicar.
 
-**Validação:** `node amostras/verifica_datas.js` carrega o `Codigo.gs` real com uma planilha simulada em `America/Sao_Paulo` (104 verificações: cadastrar + editar 3× mantém a data, "Atualizar preço" deixa Fim na véspera, conflito no mesmo dia, reparo só nas células com a assinatura, idempotência, fusos diferentes; a coluna Q — ver "Coluna Q — código do cliente"; o reajuste em massa — ver "Reajuste em massa"; e o ajuste RS/RS — ver "Ajuste RS/RS = RS/CE + %"). Rodado contra o `Codigo.gs` da 1.1.1, reproduz o recuo (06/04 → 05/04 → 04/04 → 03/04).
+**Validação:** `node amostras/verifica_datas.js` carrega o `Codigo.gs` real com uma planilha simulada em `America/Sao_Paulo` (113 verificações: cadastrar + editar 3× mantém a data, "Atualizar preço" deixa Fim na véspera, conflito no mesmo dia, reparo só nas células com a assinatura, idempotência, fusos diferentes; a coluna Q — ver "Coluna Q — código do cliente"; o reajuste em massa — ver "Reajuste em massa"; e os ajustes RS/RS e CE/CE — ver "Ajuste RS/RS e CE/CE sobre o RS/CE"). Rodado contra o `Codigo.gs` da 1.1.1, reproduz o recuo (06/04 → 05/04 → 04/04 → 03/04).
 
 ---
 

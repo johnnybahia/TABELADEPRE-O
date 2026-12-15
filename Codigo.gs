@@ -2,7 +2,7 @@
 // TABELA DE PREÇOS MARFIM — Google Apps Script Backend
 // ============================================================
 
-const VERSAO = "1.8.0";
+const VERSAO = "1.9.0";
 const VERSAO_DATA = "15/12/2026";
 const SHEET_ID = SpreadsheetApp.getActiveSpreadsheet().getId();
 const SUFIXO_CLIENTE = " CLIENTE";
@@ -2163,28 +2163,51 @@ function _gravarPreviaReajuste(ss, linhas) {
 }
 
 // ============================================================
-// AJUSTE RS/RS = RS/CE + AJUSTE_RSRS_PCT (cliente "preço duplo") — rodar no
-// editor do Apps Script (sem token), fora do expediente:
-//   1) revisarAjusteRsRs() — só lista no log (linha, referência, atual → novo).
-//   2) aplicarAjusteRsRs() — copia a aba para "BACKUP <aba> <data hora>" e grava
-//      só as células da coluna J que mudam.
-// Toda linha com RS/CE (coluna I) > 0, inclusive vencida/superada: J passa a ser
-// I × (1 + %/100), arredondado ao centavo (metade para cima, conta em inteiros —
-// _precoReajustado). J vazio é preenchido; J acima ou abaixo é corrigido; linha
-// sem RS/CE fica como está. Rodar de novo não muda nada (tudo já confere).
+// AJUSTE RS/RS e CE/CE sobre o preço base RS/CE (cliente "preço duplo") —
+// rodar no editor do Apps Script (sem token), fora do expediente:
+//   RS/RS (coluna J, % em T1): revisarAjusteRsRs() / aplicarAjusteRsRs()
+//   CE/CE (coluna K, % em U1): revisarAjusteCeCe() / aplicarAjusteCeCe()
+// revisar… só lista no log (linha, referência, atual → novo); aplicar… copia a
+// aba para "BACKUP <aba> <data hora>", grava só as células que mudam e grava o
+// percentual na célula de variação (T1/U1), que o formulário usa para preencher
+// o preço dos itens novos.
+// Toda linha com RS/CE (coluna I) > 0, inclusive vencida/superada: a coluna alvo
+// passa a ser I × (1 + %/100), arredondado ao centavo (metade para cima, conta em
+// inteiros — _precoReajustado). Vazio é preenchido; acima ou abaixo é corrigido;
+// linha sem RS/CE fica como está. Rodar de novo não muda nada (tudo já confere).
 // ============================================================
 const AJUSTE_RSRS_ABA = "DAKOTA CLIENTE";
 const AJUSTE_RSRS_PCT = 14;
+const AJUSTE_CECE_ABA = "DAKOTA CLIENTE";
+const AJUSTE_CECE_PCT = 16;
+const AJUSTE_COLUNAS_DUPLO = {
+  rsrs: { col: 10, letra: "J", cel: "T1", rotulo: "RS/RS", acao: "AJUSTE_RSRS" },
+  cece: { col: 11, letra: "K", cel: "U1", rotulo: "CE/CE", acao: "AJUSTE_CECE" }
+};
 
 function revisarAjusteRsRs() {
-  return _ajusteRsRs(false, AJUSTE_RSRS_ABA, AJUSTE_RSRS_PCT);
+  return _ajusteColunaDuplo(false, AJUSTE_RSRS_ABA, "rsrs", AJUSTE_RSRS_PCT);
 }
 
 function aplicarAjusteRsRs() {
-  return _ajusteRsRs(true, AJUSTE_RSRS_ABA, AJUSTE_RSRS_PCT);
+  return _ajusteColunaDuplo(true, AJUSTE_RSRS_ABA, "rsrs", AJUSTE_RSRS_PCT);
+}
+
+function revisarAjusteCeCe() {
+  return _ajusteColunaDuplo(false, AJUSTE_CECE_ABA, "cece", AJUSTE_CECE_PCT);
+}
+
+function aplicarAjusteCeCe() {
+  return _ajusteColunaDuplo(true, AJUSTE_CECE_ABA, "cece", AJUSTE_CECE_PCT);
 }
 
 function _ajusteRsRs(aplicar, nomeAba, pct) {
+  return _ajusteColunaDuplo(aplicar, nomeAba, "rsrs", pct);
+}
+
+function _ajusteColunaDuplo(aplicar, nomeAba, alvo, pct) {
+  const cfg = AJUSTE_COLUNAS_DUPLO[alvo];
+  if (!cfg) return _ajusteRsRsErro("Coluna inválida: " + alvo);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const aba = ss.getSheetByName(nomeAba);
   if (!aba) return _ajusteRsRsErro("Aba não encontrada: " + nomeAba);
@@ -2193,7 +2216,7 @@ function _ajusteRsRs(aplicar, nomeAba, pct) {
   const n = aba.getLastRow() - 1;
   if (n < 1) return _ajusteRsRsErro("A aba " + nomeAba + " está vazia.");
 
-  const dados = aba.getRange(2, 1, n, 10).getValues();
+  const dados = aba.getRange(2, 1, n, cfg.col).getValues();
   const porValor = {};
   const itens = [];
   const cont = { subiu: 0, baixou: 0, preenchido: 0, jaOk: 0, semBase: 0 };
@@ -2202,23 +2225,29 @@ function _ajusteRsRs(aplicar, nomeAba, pct) {
     if (!String(r[0]).trim()) return;
     const novo = _precoReajustado(r[8], pct);
     if (novo === null) { cont.semBase++; return; }
-    const atual = _pN(r[9]);
+    const atual = _pN(r[cfg.col - 1]);
     const cAtual = Math.round(atual * 100), cNovo = Math.round(novo * 100);
     if (cAtual === cNovo) { cont.jaOk++; return; }
     cont[atual <= 0 ? "preenchido" : cAtual < cNovo ? "subiu" : "baixou"]++;
-    (porValor[novo] = porValor[novo] || []).push("J" + (i + 2));
+    (porValor[novo] = porValor[novo] || []).push(cfg.letra + (i + 2));
     itens.push({ linha: i + 2, ref: String(r[0]), medida: String(r[7]), atual: atual > 0 ? atual : null, novo });
   });
 
-  const resumo = `${nomeAba} | RS/RS = RS/CE ${pct > 0 ? "+" : ""}${pct}% | subiram ${cont.subiu} · baixaram ${cont.baixou}` +
-    ` · preenchidos ${cont.preenchido} · já conferiam ${cont.jaOk} · sem RS/CE ${cont.semBase}`;
+  const celAtual = _pN(aba.getRange(cfg.cel).getValue());
+  const mudaCel = celAtual !== Number(pct);
+  const resumo = `${nomeAba} | ${cfg.rotulo} = RS/CE ${pct > 0 ? "+" : ""}${pct}% | subiram ${cont.subiu} · baixaram ${cont.baixou}` +
+    ` · preenchidos ${cont.preenchido} · já conferiam ${cont.jaOk} · sem RS/CE ${cont.semBase}` +
+    (mudaCel ? ` | ${cfg.cel}: ${celAtual} -> ${pct}` : "");
   let backup = "";
-  if (aplicar && itens.length) {
-    backup = "BACKUP " + nomeAba + " " + Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd HHmm");
-    aba.copyTo(ss).setName(backup);
-    Object.keys(porValor).forEach(v => aba.getRangeList(porValor[v]).setValue(Number(v)));
+  if (aplicar && (itens.length || mudaCel)) {
+    if (itens.length) {
+      backup = "BACKUP " + nomeAba + " " + Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), "yyyy-MM-dd HHmm");
+      aba.copyTo(ss).setName(backup);
+      Object.keys(porValor).forEach(v => aba.getRangeList(porValor[v]).setValue(Number(v)));
+    }
+    if (mudaCel) aba.getRange(cfg.cel).setValue(Number(pct));
     SpreadsheetApp.flush();
-    _log("SISTEMA", "AJUSTE_RSRS", resumo);
+    _log("SISTEMA", cfg.acao, resumo);
   }
   Logger.log((aplicar ? "APLICADO: " : "PRÉVIA (nada gravado): ") + resumo + (backup ? "\nCópia: " + backup : "") + "\n" +
     itens.map(x => `L${x.linha} ${x.ref} ${x.medida}: ${x.atual === null ? "vazio" : x.atual.toFixed(2)} -> ${x.novo.toFixed(2)}`).join("\n"));

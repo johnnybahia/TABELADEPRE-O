@@ -437,5 +437,46 @@ secao("ajuste RS/RS = RS/CE + 14% (revisarAjusteRsRs / aplicarAjusteRsRs)", () =
   }
 });
 
+secao("ajuste CE/CE = RS/CE + 16% (revisarAjusteCeCe / aplicarAjusteCeCe)", () => {
+  const nome = "DAKOTA CLIENTE";
+  const aba = novaAba(nome, [
+    linhaPlan("M12193", "abaixo", 0, "23/04/2026", "", "", "PAR", "100cm", 0.86, 0.98, 0.99),
+    linhaPlan("ACIMA", "acima", 0, "01/01/2025", "", "", "PAR", "100cm", 1.00, 1.14, 1.20),
+    linhaPlan("250", "sem CE/CE", 0, "15/06/2021", "", "", "PAR", "100cm", 1.3, 1.44, ""),
+    linhaPlan("M9022", "ja confere", 0, "03/05/2023", "", "", "METRO", "1000mm", 0.27, 0.3, 0.31),
+    linhaPlan("SEMBASE", "sem RS/CE", 0, "01/01/2025", "", "", "METRO", "5mm", "", 1.11, 1.13),
+    linhaPlan("VENC", "vencida", 0, "08/11/2023", "10/11/2023", "", "PAR", "100cm", 1.32, 1.46, "")
+  ]);
+  aba.getRange("T1:U1").setValues([[14, 14]]);
+  const antes = JSON.stringify(aba.v);
+  let r = sb.revisarAjusteCeCe();
+  ok(r.ok && JSON.stringify(aba.v) === antes, "prévia não altera nada (nem U1)");
+  ok(r.cont.subiu === 1 && r.cont.baixou === 1 && r.cont.preenchido === 2 && r.cont.jaOk === 1 && r.cont.semBase === 1 && /U1: 14 -> 16/.test(r.resumo),
+    "contagem e aviso da troca de U1");
+  r = sb.aplicarAjusteCeCe();
+  const K = l => aba.getRange(l, 11).getValue(), J = l => aba.getRange(l, 10).getValue();
+  ok(K(2) === 1 && K(3) === 1.16 && K(4) === 1.51 && K(5) === 0.31 && K(6) === 1.13 && K(7) === 1.53, "K = I × 1,16 ao centavo (abaixo, acima, vazio, vencida); sem RS/CE intacto");
+  ok(J(2) === 0.98 && J(4) === 1.44 && aba.getRange("T1").getValue() === 14 && aba.getRange("U1").getValue() === 16, "RS/RS e T1 intactos; U1 = 16");
+  ok(r.backup && planilha.getSheetByName("LOG").v.some(l => l[2] === "AJUSTE_CECE"), "cópia de segurança e LOG AJUSTE_CECE");
+  const depois = JSON.stringify(aba.v), nAbas = planilha.getSheets().length;
+  r = sb.aplicarAjusteCeCe();
+  ok(r.ok && r.itens.length === 0 && !r.backup && JSON.stringify(aba.v) === depois && planilha.getSheets().length === nAbas, "segunda execução: nada muda");
+  aba.getRange("U1").setValue(14);
+  r = sb.aplicarAjusteCeCe();
+  ok(r.ok && !r.backup && aba.getRange("U1").getValue() === 16 && planilha.getSheets().length === nAbas, "preços já certos e U1 diferente: só regrava U1, sem cópia");
+  ok(!sb._ajusteColunaDuplo(true, nome, "mg", 16).ok, "coluna inválida recusada");
+
+  const csv = path.join(__dirname, "..", "tabela de preços - DAKOTA CLIENTE (1).csv");
+  if (fs.existsSync(csv)) {
+    const campos = l => { const o = []; let c = "", q = false; for (const ch of l) { if (ch === '"') { q = !q; continue; } if (ch === "," && !q) { o.push(c); c = ""; continue; } c += ch; } o.push(c); return o; };
+    const linhas = fs.readFileSync(csv, "utf8").split(/\r?\n/).filter(Boolean).slice(1).map(campos)
+      .map(c => linhaPlan(c[0], c[1], 0, c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10]));
+    planilha.abas[nome] = new Aba(nome, [CABECALHO].concat(linhas));
+    r = sb.revisarAjusteCeCe();
+    ok(r.cont.subiu === 2 && r.cont.baixou === 0 && r.cont.preenchido === 194 && r.cont.jaOk === 37,
+      `snapshot DAKOTA: 2 sobem, 194 preenchidos, 37 já conferem (obtido ${JSON.stringify(r.cont)})`);
+  }
+});
+
 console.log(`\n${total - falhas}/${total} verificações OK`);
 process.exit(falhas ? 1 : 0);

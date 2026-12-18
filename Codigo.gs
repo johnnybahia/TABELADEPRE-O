@@ -2,8 +2,8 @@
 // TABELA DE PREÇOS MARFIM — Google Apps Script Backend
 // ============================================================
 
-const VERSAO = "1.10.0";
-const VERSAO_DATA = "15/12/2026";
+const VERSAO = "1.11.0";
+const VERSAO_DATA = "18/12/2026";
 const SHEET_ID = SpreadsheetApp.getActiveSpreadsheet().getId();
 const SUFIXO_CLIENTE = " CLIENTE";
 const ABA_VENDEDORES = "VENDEDORES";
@@ -2279,6 +2279,286 @@ function _ajusteColunaDuplo(aplicar, nomeAba, alvo, pct) {
 function _ajusteRsRsErro(erro) {
   Logger.log(erro);
   return { ok: false, erro };
+}
+
+// ============================================================
+// REAJUSTE DA RAMARIM (12/2026) — só a aba RAMARIM CLIENTE. É separado do
+// reajuste em massa acima (REAJUSTE_* / aplicarReajuste, que vale só para a
+// DAKOTA): não usa a configuração dele nem muda o que ele faz. Rodar no editor
+// do Apps Script (sem token), fora do expediente:
+//   1) revisarReajusteRamarim() — só monta a aba "PREVIA REAJUSTE RAMARIM" (preço
+//      atual → novo por coluna, avisos e o novo início). Nada muda na aba do cliente.
+//   2) aplicarReajusteRamarim() — grava, nesta ordem:
+//      a) o BA (coluna J) vazio/zero de cada item ativo, NA LINHA ATUAL:
+//         RS × (1 + percentualBA/100) — ou o BA de uma versão mais antiga do item,
+//         ainda vigente (M60119 "Nordeste": o BA especial 1,07 só na linha anterior);
+//      b) a linha nova de cada item ativo, com cada preço (C e I–L) × (1 +
+//         percentual/100) — o BA sobre o BA completado — e DataInicio = inicio;
+//      c) o fim da linha atual na véspera.
+// Item ativo = o "Preço atual" do app na véspera: por variante (Referencia +
+// MedidaBase + Descricao), a linha vigente com a DataInicio mais recente (empate:
+// a primeira), mais as vigentes com PrecoAtivo = 1 (a linha nova leva o 1).
+// Versão antiga com outro valor na coluna N (custo legado, que o app mostra como
+// "ativado") não é renovada e é encerrada na véspera. Coluna vazia na linha atual
+// com preço numa versão mais antiga do item, ainda vigente, usa esse preço
+// (M60121/M60122: o RS só na linha anterior). Itens fora de uso (vencidos,
+// versões antigas sem marca) ficam como estão. Arredondamento: _precoReajustado.
+// Rodar de novo não duplica (variante que já tem linha no início não ganha outra).
+// Aba que, pelo LOG, já recebeu um reajuste com o mesmo % e OUTRO início, e ainda
+// tem linhas começando nessa data, é recusada sem alterar nada (desconto em dobro).
+// ============================================================
+const REAJUSTE_RAMARIM = {
+  aba: "RAMARIM CLIENTE",
+  percentual: -3.65,          // % sobre o preço atual (RS e BA); negativo = redução
+  inicio: "2026-12-18",       // aaaa-mm-dd — DataInicio da linha nova
+  percentualBA: -3,           // BA vazio = RS × (1 + %/100), gravado antes do reajuste
+  previa: "PREVIA REAJUSTE RAMARIM",
+  funcao: "aplicarReajusteRamarim()"
+};
+
+function revisarReajusteRamarim() {
+  return _reajusteClienteBA(false, REAJUSTE_RAMARIM);
+}
+
+function aplicarReajusteRamarim() {
+  return _reajusteClienteBA(true, REAJUSTE_RAMARIM);
+}
+
+function _reajusteClienteBA(aplicar, cfg) {
+  const falha = erro => { Logger.log(erro); return { ok: false, erro }; };
+  const nomeAba = String(cfg.aba || "");
+  const pct = Number(cfg.percentual), inicio = _dataDoForm(cfg.inicio);
+  if (!inicio || !isFinite(pct) || pct === 0 || pct <= -100) {
+    return falha(`Configuração inválida (${nomeAba}): confira o início (aaaa-mm-dd) e o percentual (diferente de zero).`);
+  }
+  const vBA = cfg.percentualBA, pctBA = Number(vBA);
+  if (vBA === "" || vBA === null || vBA === undefined || typeof vBA === "boolean" || !isFinite(pctBA) || pctBA <= -100) {
+    return falha(`Configuração inválida (${nomeAba}): o % do BA (${vBA}) não é um percentual.`);
+  }
+  if (_ehPrecoDuplo(nomeAba) || _rotulosPrecoCliente(nomeAba)) {
+    return falha(`Configuração inválida: em ${nomeAba} a coluna J não é o preço BA.`);
+  }
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const aba = ss.getSheetByName(nomeAba);
+  if (!aba) return falha(`Aba ${nomeAba} não encontrada.`);
+  const vespera = _diaAnterior(inicio);
+  const nomePrevia = cfg.previa || ABA_PREVIA_REAJUSTE + " " + nomeAba.replace(/ CLIENTE$/i, "");
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return falha("Outra execução do reajuste está em andamento.");
+  try {
+    const anteriores = _reajustesAnterioresNoLog(ss, nomeAba, pct, inicio);
+    let r;
+    try { r = _reajusteAbaBA(aba, aplicar, pct, inicio, vespera, pctBA, anteriores); }
+    catch (e) { return falha(`${nomeAba}: ${e.message} — rode de novo: o que já foi feito não se repete.`); }
+    if (r.erro) return falha(`${nomeAba}: ${r.erro}`);
+    const s = r.resumo;
+    if (aplicar && (s.novas || s.encerradas || s.baCompletados || s.baDeOutraLinha)) {
+      _log("SISTEMA", "REAJUSTE", `${s.aba} | ${s.novas} linha(s) nova(s) a partir de ${s.inicio} (${pct}%) · ` +
+        `${s.encerradas} vigência(s) encerrada(s) em ${s.fim}` + _textoBAReajuste(s, pctBA));
+    }
+    if (!aplicar) _gravarPreviaReajusteBA(ss, r.previa, nomePrevia);
+    Logger.log(`${aplicar ? "APLICAR REAJUSTE" : "PRÉVIA DO REAJUSTE (nada foi alterado na aba)"} — ${nomeAba} — ${pct}%`);
+    Logger.log(`${s.novas} linha(s) nova(s) a partir de ${s.inicio} (fim das atuais em ${s.fim}) · ${s.jaRenovadas} já renovada(s) · ` +
+      `${s.semPreco} sem preço · ${s.naoRenovadas} versão(ões) antiga(s) com custo legado na coluna N, encerrada(s)` +
+      _textoBAReajuste(s, pctBA));
+    if (!aplicar) Logger.log(`Detalhes na aba "${nomePrevia}". Para aplicar: ${cfg.funcao || "a função aplicar… deste cliente"}`);
+    return { ok: true, aplicado: aplicar, percentual: pct, inicio: s.inicio, fim: s.fim, total: s.novas, resumo: [s], previa: r.previa };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Resumo do BA completado (LOG e log de execução); vazio se nada foi completado.
+function _textoBAReajuste(s, pctBA) {
+  if (!(s.baCompletados || s.baDeOutraLinha)) return "";
+  return ` · BA completado em ${s.baCompletados + s.baDeOutraLinha} linha(s) atual(is): ${s.baCompletados} com RS ${pctBA}%` +
+         (s.baDeOutraLinha ? `, ${s.baDeOutraLinha} com o BA da versão mais antiga do item` : "");
+}
+
+// Inícios de reajustes anteriores DESTA aba com o mesmo % e outro início, pelo
+// LOG ("<aba> | N linha(s) nova(s) a partir de dd/mm/aaaa (<pct>%) · ..."):
+// { aaaammdd: "dd/mm/aaaa" }. Só os que criaram linhas.
+function _reajustesAnterioresNoLog(ss, nomeAba, pct, inicio) {
+  const datas = {};
+  const log = ss.getSheetByName(ABA_LOG);
+  if (!log || log.getLastRow() < 2) return datas;
+  const nIni = _diaNum(inicio), alvo = String(nomeAba).trim().toUpperCase();
+  const rx = /^(.+?) \| (\d+) linha\(s\) nova\(s\) a partir de (\d{2}\/\d{2}\/\d{4}) \((-?\d+(?:\.\d+)?)%\)/;
+  log.getRange(2, 3, log.getLastRow() - 1, 2).getValues().forEach(l => {
+    if (l[0] !== "REAJUSTE") return;
+    const m = rx.exec(String(l[1]));
+    if (!m || m[1].trim().toUpperCase() !== alvo || !(Number(m[2]) > 0) || Math.abs(Number(m[4]) - pct) > 1e-9) return;
+    const n = _diaNum(m[3]);
+    if (n && n !== nIni) datas[n] = m[3];
+  });
+  return datas;
+}
+
+// Uma aba: escolhe os itens ativos, completa o BA, monta as linhas novas e, ao
+// aplicar, grava em bloco — uma escrita para as linhas novas, blocos de linhas
+// seguidas para o BA (só as células que mudam) e uma lista de intervalos para os
+// fins. Ordem novas → BA → fins: falha no meio nunca deixa item sem preço.
+function _reajusteAbaBA(aba, aplicar, pct, inicio, vespera, pctBA, anteriores) {
+  const nome = aba.getName();
+  const cliente = nome.replace(/ CLIENTE$/i, "").trim();
+  const resumo = { aba: nome, inicio: _fmtDia(inicio, ""), fim: _fmtDia(vespera, ""), novas: 0, encerradas: 0,
+                   jaRenovadas: 0, semPreco: 0, naoRenovadas: 0, baCompletados: 0, baDeOutraLinha: 0 };
+  const previa = [];
+  const nLin = aba.getLastRow() - 1;
+  if (nLin < 1) return { resumo, previa };
+  const nIni = _diaNum(inicio), nVesp = _diaNum(vespera);
+  const nCol = Math.min(COL_CODIGO_CONF, aba.getMaxColumns());
+  const dados = aba.getRange(2, 1, nLin, nCol).getValues();
+  const rotulosCol = _rotulosColunasPreco(nome), rotulos = rotulosCol.join(" · ");
+  const nomeCol = ["preço base (coluna C)"].concat(rotulosCol.map((r, j) => `${r} (coluna ${"IJKL"[j]})`));
+  const chave = row => String(row[0]).toUpperCase() + "|" + _pN(row[7]) + "|" + String(row[1] || "").trim().toUpperCase();
+  const cel = (row, j) => (row[j] == null ? "" : row[j]);
+
+  // Vigentes na véspera do início; variantes que já têm linha começando no início;
+  // linhas começando no início de um reajuste anterior com o mesmo % (LOG).
+  const vigentes = [], jaTem = {}, deOutro = [], datasOutro = {};
+  dados.forEach((row, i) => {
+    if (!row[0]) return;
+    const k = chave(row), dIni = _diaNum(row[3]) || 0, dFim = _diaNum(row[4]);
+    if (dIni === nIni) jaTem[k] = true;
+    if (anteriores[dIni]) { deOutro.push(i + 2); datasOutro[dIni] = anteriores[dIni]; }
+    if (dIni <= nVesp && (!dFim || dFim >= nVesp)) vigentes.push({ linha: i + 2, row, k, dIni, dFim });
+  });
+  if (deOutro.length) {
+    const datas = Object.keys(datasOutro).sort().map(n => datasOutro[n]);
+    return { resumo, previa, erro: `nada foi alterado: pelo LOG, a aba já recebeu um reajuste de ${pct}% com início em ` +
+      `${datas.join(", ")} e ainda tem ${deOutro.length} linha(s) começando nessa data (linha ` +
+      `${deOutro.slice(0, 5).join(", ")}${deOutro.length > 5 ? "…" : ""}). Rodar com início em ${_fmtDia(inicio, "")} ` +
+      `daria o desconto em dobro. Para usar a data nova, desfaça aquele reajuste nesta aba: apague essas linhas e limpe ` +
+      `o fim ${datas.map(t => _fmtDia(_diaAnterior(t), "")).join(", ")} das linhas que ele encerrou.` };
+  }
+  const atual = {};
+  vigentes.forEach(x => { if (!atual[x.k] || x.dIni > atual[x.k].dIni) atual[x.k] = x; });
+  // Versões mais antigas de cada item, ainda vigentes e sem a marca 1 (a mais
+  // recente primeiro; empate: a primeira da planilha): fonte do preço que falte
+  // na linha atual.
+  const antigas = {};
+  vigentes.forEach(x => { if (atual[x.k] !== x && _pN(x.row[13]) !== 1) (antigas[x.k] = antigas[x.k] || []).push(x); });
+  Object.keys(antigas).forEach(k => antigas[k].sort((a, b) => b.dIni - a.dIni));
+
+  const COLS_PRECO = [2, 8, 9, 10, 11]; // C, I, J, K, L
+  const novas = [], origem = [], encerrar = [], gravarBA = [];
+  // atuais: preço por coluna (C, I, J, K, L) já com o de outra linha / o BA completado.
+  const prev = (x, situacao, atuais, novos, aviso) => {
+    const r = x.row;
+    const atualCol = j => { const v = atuais ? atuais[j] : _pN(r[COLS_PRECO[j]]); return v > 0 ? v : ""; };
+    const novaCol = j => (novos && novos[j] !== null ? novos[j] : "");
+    previa.push([cliente, rotulos, x.linha, String(r[0]), String(cel(r, 1)), cel(r, 7), cel(r, 6), _fmtDia(r[3], ""), situacao,
+                 atualCol(1), novaCol(1), atualCol(2), novaCol(2), atualCol(3), novaCol(3), atualCol(4), novaCol(4), aviso,
+                 situacao === "renovar" ? _fmtDia(inicio, "") : ""]);
+  };
+  vigentes.forEach(x => {
+    const row = x.row, marca = _pN(row[13]);
+    if (atual[x.k] !== x && marca !== 1) {
+      if (marca > 0) {
+        resumo.naoRenovadas++;
+        if (x.dFim !== nVesp) encerrar.push(x.linha);
+        prev(x, "não renovada", null, null, `versão mais antiga do item (a atual é a linha ${atual[x.k].linha}); o valor ` +
+          `${row[13]} na coluna N é custo legado, que o app trata como "preço ativado": vigência encerrada em ${_fmtDia(vespera, "")}`);
+      }
+      return; // vigência antiga superada pela mais recente: não é item ativo
+    }
+    const atuais = COLS_PRECO.map(c => _pN(row[c]));
+    const notas = [], avisos = [];
+    // Coluna vazia na linha atual com preço numa versão mais antiga do mesmo item.
+    if (atual[x.k] === x) COLS_PRECO.forEach((c, j) => {
+      if (atuais[j] > 0) return;
+      const fonte = (antigas[x.k] || []).find(y => _pN(y.row[c]) > 0);
+      if (!fonte) return;
+      atuais[j] = _pN(fonte.row[c]);
+      notas.push(`${nomeCol[j]} ${atuais[j]} da linha ${fonte.linha} (versão mais antiga do item; a linha atual está sem)` +
+                 (j === 2 ? ", gravado também na linha atual" : ""));
+    });
+    // BA (coluna J) vazio na linha atual: completado e gravado nela.
+    if (!(_pN(row[9]) > 0)) {
+      if (atuais[2] > 0) resumo.baDeOutraLinha++;
+      else {
+        const rs = atuais[1] > 0 ? atuais[1] : atuais[0];
+        if (rs > 0) {
+          atuais[2] = _precoReajustado(rs, pctBA);
+          resumo.baCompletados++;
+          notas.push(`BA completado na linha atual: RS ${rs} ${pctBA > 0 ? "+" : ""}${pctBA}% = ${atuais[2]}`);
+        }
+      }
+      if (atuais[2] > 0) gravarBA.push({ linha: x.linha, valor: atuais[2] });
+    }
+    const novos = atuais.map(v => _precoReajustado(v, pct));
+    if (novos.every(v => v === null)) { resumo.semPreco++; prev(x, "sem preço", null, null, "nenhuma coluna de preço preenchida"); return; }
+
+    if (novos[0] !== null) avisos.push(`preço base (coluna C) ${atuais[0]} → ${novos[0]}`);
+    if (String(row[6]).trim().toLowerCase() === "metros" && _pN(row[7]) >= 40 && !/cm/i.test(String(row[7])) &&
+        /cad\.|cadar|atacad/i.test(row[0] + " " + row[1])) {
+      avisos.push("cadarço com unidade metros e medida sem cm: conferir a unidade (a linha nova copia)");
+    }
+    if (jaTem[x.k]) {
+      resumo.jaRenovadas++;
+      if (x.dFim !== nVesp) encerrar.push(x.linha);
+      prev(x, "já renovada", atuais, null, [`a variante já tem linha começando em ${_fmtDia(inicio, "")}`].concat(notas).join("; "));
+      return;
+    }
+    const fimNova = x.dFim && x.dFim > nVesp ? _dataDoForm(row[4]) : "";
+    if (fimNova) avisos.push(`vigência terminava em ${_fmtDia(row[4], "")}: a linha nova mantém esse fim`);
+    const preco = (j, c) => (novos[j] !== null ? novos[j] : cel(row, c));
+    novas.push([row[0], cel(row, 1), preco(0, 2), inicio, fimNova, cel(row, 5), cel(row, 6), cel(row, 7),
+                preco(1, 8), preco(2, 9), preco(3, 10), preco(4, 11), cel(row, 12), marca === 1 ? 1 : ""]);
+    origem.push(x);
+    if (x.dFim !== nVesp) encerrar.push(x.linha);
+    prev(x, "renovar", atuais, novos, notas.concat(avisos).join("; "));
+  });
+
+  if (aplicar && novas.length) {
+    const ini = aba.getLastRow() + 1, ult = ini + novas.length - 1;
+    if (ult > aba.getMaxRows()) aba.insertRowsAfter(aba.getMaxRows(), ult - aba.getMaxRows());
+    aba.getRange(ini, 1, novas.length, SCHEMA_CLIENTE.length).setValues(novas);
+    aba.getRange(ini, 4, novas.length, 2).setNumberFormat("dd/MM/yyyy");
+    // Código do cliente (coluna Q) acompanha o item, como no renovarReferencia
+    // (copyTo leva o formato: texto preserva zeros à esquerda).
+    if (nCol >= COL_CODIGO_CONF) origem.forEach((x, j) => {
+      const q = x.row[COL_CODIGO_CONF - 1];
+      if (String(q == null ? "" : q).trim() !== "") aba.getRange(x.linha, COL_CODIGO_CONF).copyTo(aba.getRange(ini + j, COL_CODIGO_CONF));
+    });
+  }
+  // BA completado: só as células que mudam, em blocos de linhas seguidas (nunca a
+  // coluna inteira — regravar valores lidos trocaria fórmula por valor).
+  if (aplicar && gravarBA.length) {
+    gravarBA.sort((a, b) => a.linha - b.linha);
+    for (let p = 0; p < gravarBA.length;) {
+      let q = p + 1;
+      while (q < gravarBA.length && gravarBA[q].linha === gravarBA[q - 1].linha + 1) q++;
+      aba.getRange(gravarBA[p].linha, 10, q - p, 1).setValues(gravarBA.slice(p, q).map(g => [g.valor]));
+      p = q;
+    }
+  }
+  if (aplicar && encerrar.length) {
+    for (let p = 0; p < encerrar.length; p += 400) {
+      const lista = aba.getRangeList(encerrar.slice(p, p + 400).map(l => "E" + l));
+      lista.setValue(vespera);
+      lista.setNumberFormat("dd/MM/yyyy");
+    }
+  }
+  resumo.novas = novas.length;
+  resumo.encerradas = encerrar.length;
+  return { resumo, previa };
+}
+
+// Prévia do reajuste com BA (uma linha por item; a última coluna diz o novo início).
+function _gravarPreviaReajusteBA(ss, linhas, nomeAba) {
+  const cab = ["Cliente", "Colunas I · J · K · L", "Linha", "Referencia", "Descricao", "Medida", "Unidade", "Vigente desde",
+               "Situacao", "I atual", "I novo", "J atual", "J novo", "K atual", "K novo", "L atual", "L novo", "Aviso",
+               "Novo preço a partir de"];
+  const aba = ss.getSheetByName(nomeAba) || ss.insertSheet(nomeAba);
+  aba.clear();
+  const todas = [cab].concat(linhas);
+  if (todas.length > aba.getMaxRows()) aba.insertRowsAfter(aba.getMaxRows(), todas.length - aba.getMaxRows());
+  aba.getRange(1, 1, todas.length, cab.length).setValues(todas);
+  aba.getRange(1, 1, 1, cab.length).setFontWeight("bold");
+  aba.setFrozenRows(1);
+  if (linhas.length) aba.getRange(2, 10, linhas.length, 8).setNumberFormat("0.00");
 }
 
 // ============================================================

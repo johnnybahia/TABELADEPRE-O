@@ -668,5 +668,153 @@ secao("reajuste RAMARIM (bloco próprio): BA = RS −3% antes, −3,65% nas duas
   Object.keys(planilha.abas).forEach(n => { if (/ CLIENTE$/.test(n)) delete planilha.abas[n]; });
 });
 
+// ---------- 12. reajuste da DASS (bloco próprio: desconto PIS/COFINS em nova vigência) ----------
+// Configuração real do Codigo.gs: REAJUSTE_DASS (aba DASS CLIENTE, −3,65% em cada coluna sobre o
+// próprio valor, início 18/12/2026, observação "desc. de 3,65% PIS/COFINS"; nenhum preço vazio é
+// completado). Usa a regra do reajuste em massa (_reajusteAba) sem alterá-la; DAKOTA e RAMARIM
+// seguem com os blocos deles. Casos modelados nas linhas reais da DASS (M60109, M2140, M5124,
+// M21216, MFG só com RS, MR100.008 sem RS, J31169 com marca 1, M4139 sem preço, M13741 cadarço
+// cadastrado como metros).
+secao("reajuste DASS (bloco próprio): −3,65% em cada coluna, sem completar preço, obs PIS/COFINS, início 18/12/2026", () => {
+  const cfgD = vm.runInContext("REAJUSTE_DASS", sb);
+  ok(cfgD.aba === "DASS CLIENTE" && cfgD.percentual === -3.65 && cfgD.inicio === "2026-12-18" && cfgD.obs === "desc. de 3,65% PIS/COFINS" &&
+     cfgD.previa === "PREVIA REAJUSTE DASS" && vm.runInContext("REAJUSTE_INICIO", sb) === "2026-12-15" &&
+     JSON.stringify(vm.runInContext("REAJUSTE_ABAS", sb)) === '["DAKOTA CLIENTE"]' && vm.runInContext("REAJUSTE_RAMARIM", sb).aba === "RAMARIM CLIENTE",
+    "configuração: DASS própria; DAKOTA (15/12) e RAMARIM como estavam");
+  const d = (a, m, dd) => new Date(a, m - 1, dd);
+  Object.keys(planilha.abas).forEach(n => { if (/ CLIENTE$/.test(n) || /^PREVIA REAJUSTE/.test(n)) delete planilha.abas[n]; });
+  const Q = vm.runInContext("COL_CODIGO_CONF", sb);
+  const das = novaAba("DASS CLIENTE", [
+    linhaPlan("MFG", "", "", d(2026, 1, 12), "", "", "METRO", "15mm", 1.71, "", ""),                                 // L2 só RS
+    linhaPlan("M60109", "(cad.tranç.48fu.)", "", d(2026, 9, 1), "", "", "PAR", "100cm", 1.28, 1.24, 1.24, "0"),        // L3 MG "0"
+    linhaPlan("M2140", "(elás.red.2,5mm ponteirado)", "", d(2026, 3, 1), "", "ponteirado", "PEÇA", "100cm", 2.01, 1.95, 1.95), // L4 com obs
+    linhaPlan("M5124", "(fita tear)", "", d(2026, 10, 20), "", "desc. de 3,65% PIS/COFINS", "metros", 15, 1.68, 1.63, 1.63), // L5 obs já com o texto
+    linhaPlan("M4139", "(fita tear fio helanca cores)", "", d(2024, 10, 15), "", "", "METRO", "10mm", "", "", ""),     // L6 sem preço
+    linhaPlan("M5021", "", "", d(2022, 1, 12), "", "", "METRO", "10mm", 1, 0.97, 0.97),                                // L7 versão antiga aberta
+    linhaPlan("M5021", "", "", d(2026, 1, 12), "", "", "METRO", "10mm", 1.1, 1.07, 1.07),                              // L8 atual
+    linhaPlan("J31169", "(fita jacquard)", "", d(2025, 1, 21), "", "", "METRO", "12mm", 0.78, "", "", "", "", 1),      // L9 marca 1
+    linhaPlan("M8", "vencida", "", d(2025, 1, 1), d(2026, 11, 30), "", "metros", 6, 2, 1.94, 1.94),                    // L10 vencida
+    linhaPlan("M21216", "(elástico tear)", "", d(2026, 9, 13), "", "", "metros", 6, "R$ 0,82", "0,80", 0.8),           // L11 preço em texto
+    linhaPlan("MR100.008", "(fita tear fio pet)", "", d(2026, 2, 1), "", "", "METRO", "15mm", "", 1.48, 1.48),         // L12 sem RS
+    linhaPlan("M11", "meio centavo", "", d(2026, 1, 1), "", "", "metros", 6, 10, 170, ""),                             // L13 9,635 / 163,795
+    linhaPlan("M13741", "(cad.tranç.32fu.2/3fios)", "", d(2024, 2, 29), "", "", "metros", 100, 0.72, 0.7, 0.7),        // L14 cadarço como metros
+    linhaPlan("M60119", "com codigo", "", d(2026, 2, 1), "", "", "PAR", "100cm", 1.5, "", ""),                         // L15 código na Q
+    linhaPlan("M60200", "fim depois", "", d(2026, 6, 1), d(2026, 12, 31), "", "PAR", "100cm", 1, 0.97, 0.97)           // L16 fim após a véspera
+  ]);
+  das.getRange(15, Q).setValue("006459141").setNumberFormat("@");
+  das.getRange("T1:U1").setValues([[-3, -3]]);
+  const dk = novaAba("DAKOTA CLIENTE", [linhaPlan("M13499", "(cad.tranç.32fus.pol.bicol)", 0, d(2026, 7, 8), "", "", "PAR", "100cm", 1.15, 1.31, 1.33)]);
+  const ram = novaAba("RAMARIM CLIENTE", [linhaPlan("M60140 8MM", "cad.tranç.", "", d(2026, 12, 1), "", "", "pares", 100, 1.05, "")]);
+  const antesD = JSON.stringify(das.v), antesK = JSON.stringify(dk.v), antesR = JSON.stringify(ram.v);
+  const LOG = () => (planilha.abas.LOG ? planilha.abas.LOG.v : []);
+  const logD = () => LOG().filter(l => l[2] === "REAJUSTE" && /^DASS CLIENTE/.test(l[3]));
+  const nLog = LOG().length, nLogD = logD().length;
+
+  // prévia só da DASS
+  let r = sb.revisarReajusteDass();
+  ok(r.ok && !r.aplicado && r.inicio === "18/12/2026" && r.fim === "17/12/2026" && JSON.stringify(das.v) === antesD &&
+     JSON.stringify(dk.v) === antesK && JSON.stringify(ram.v) === antesR && LOG().length === nLog, "revisar não altera nenhuma aba nem o LOG");
+  const pv = planilha.abas["PREVIA REAJUSTE DASS"];
+  ok(pv && !planilha.abas["PREVIA REAJUSTE"] && !planilha.abas["PREVIA REAJUSTE RAMARIM"] && pv.v[0].length === 19 &&
+     pv.v[0][18] === "Novo preço a partir de" && pv.congeladas === 1 && pv.v.length === r.previa.length + 1,
+    "prévia na aba PREVIA REAJUSTE DASS (as da DAKOTA e da RAMARIM ficam como estão)");
+  const s = r.resumo[0];
+  ok(r.resumo.length === 1 && s.aba === "DASS CLIENTE" && s.novas === 12 && s.semPreco === 1 && s.naoRenovadas === 0 && s.jaRenovadas === 0 &&
+     r.previa.every(p => p[0] === "DASS"), "resumo: " + JSON.stringify(s));
+  const pl = l => r.previa.find(p => p[2] === l) || [];
+  ok(pl(3)[9] === 1.28 && pl(3)[10] === 1.23 && pl(3)[11] === 1.24 && pl(3)[12] === 1.19 && pl(3)[13] === 1.24 && pl(3)[14] === 1.19 &&
+     pl(3)[15] === "" && pl(3)[18] === "18/12/2026", "prévia M60109: RS/BA/CE atual → novo, MG vazio, novo início: " + JSON.stringify(pl(3)));
+  ok(pl(2)[11] === "" && pl(2)[12] === "" && pl(12)[9] === "" && pl(12)[10] === "", "prévia: coluna vazia continua vazia (MFG sem BA/CE, MR100.008 sem RS)");
+  ok(pl(6)[8] === "sem preço" && pl(6)[18] === "" && !pl(7).length && !pl(10).length, "sem preço sem novo início; versão antiga e vencida fora da prévia");
+  ok(/cadarço com unidade metros/.test(pl(14)[17]) && /vigência terminava em 31\/12\/2026/.test(pl(16)[17]), "avisos: cadarço como metros e fim mantido");
+
+  // aplicar só a DASS
+  const ultima = das.getLastRow();
+  r = sb.aplicarReajusteDass();
+  ok(r.ok && r.aplicado && r.total === 12 && JSON.stringify(dk.v) === antesK && JSON.stringify(ram.v) === antesR,
+    "aplicar: 12 linhas novas só na DASS (DAKOTA e RAMARIM intocadas)");
+  const novas = das.v.slice(ultima);
+  const nv = ref => novas.filter(l => l[0] === ref);
+  ok(novas.length === 12 && novas.every(l => dia(l[3]) === "18/12/2026" && hora(l[3]) === "12:00") &&
+     novas.filter(l => l[4] !== "").length === 1 && dia(nv("M60200")[0][4]) === "31/12/2026",
+    "linhas novas com início 18/12/2026; só a de fim após a véspera mantém o fim (31/12/2026)");
+  const p = ref => JSON.stringify(nv(ref).map(l => [l[8], l[9], l[10], l[11]]));
+  ok(p("M60109") === '[[1.23,1.19,1.19,"0"]]' && p("M2140") === '[[1.94,1.88,1.88,""]]' && p("M5124") === '[[1.62,1.57,1.57,""]]' &&
+     p("M5021") === '[[1.06,1.03,1.03,""]]' && p("M13741") === '[[0.69,0.67,0.67,""]]',
+    "−3,65% em cada coluna sobre o próprio valor: M60109 1,28/1,24/1,24 → 1,23/1,19/1,19; M2140; M5124; M5021; M13741");
+  ok(p("MFG") === '[[1.65,"","",""]]' && p("MR100.008") === '[["",1.43,1.43,""]]' && p("J31169") === '[[0.75,"","",""]]',
+    "coluna vazia continua vazia (nenhum preço completado): MFG só RS 1,71 → 1,65; MR100.008 sem RS; J31169");
+  ok(p("M21216") === '[[0.79,0.77,0.77,""]]' && p("M11") === '[[9.64,163.8,"",""]]',
+    "preço em texto (R$ 0,82 / 0,80) e metade para cima (10,00 → 9,64; 170,00 → 163,80)");
+  ok(nv("M2140")[0][5] === "ponteirado · desc. de 3,65% PIS/COFINS" && nv("M5124")[0][5] === "desc. de 3,65% PIS/COFINS" &&
+     nv("MFG")[0][5] === "desc. de 3,65% PIS/COFINS" && novas.every(l => /desc\. de 3,65% PIS\/COFINS$/.test(l[5])),
+    "observação: acrescentada no fim de todas, sem repetir");
+  ok(nv("J31169")[0][13] === 1 && novas.filter(l => l[13] === 1).length === 1, "marca 1 (J31169) vai para a linha nova; as outras sem marca");
+  const jq = novas.findIndex(l => l[0] === "M60119");
+  ok(novas[jq][Q - 1] === "006459141" && das.getRange(ultima + 1 + jq, Q).getNumberFormat() === "@", "código do cliente (coluna Q) copiado com o formato texto");
+  const E = l => das.v[l - 1][4];
+  ok([2, 3, 4, 5, 8, 9, 11, 12, 13, 14, 15, 16].every(l => dia(E(l)) === "17/12/2026") && E(6) === "" && E(7) === "" && dia(E(10)) === "30/11/2026",
+    "fim 17/12/2026 nas 12 linhas atuais; sem preço, versão antiga e vencida intocadas");
+  const semE = l => JSON.stringify(l.slice(0, 4).concat(l.slice(5)));
+  ok(JSON.parse(antesD).every((l, i) => semE(l) === semE(JSON.parse(JSON.stringify(das.v[i])))) && JSON.stringify(das.v[0].slice(19, 21)) === "[-3,-3]",
+    "linhas existentes: só o fim muda (preços, observação, marca e T1/U1 = −3/−3 intactos)");
+  ok(logD().length === nLogD + 1 && logD()[logD().length - 1][3] ===
+     "DASS CLIENTE | 12 linha(s) nova(s) a partir de 18/12/2026 (-3.65%) · 12 vigência(s) encerrada(s) em 17/12/2026",
+    "LOG REAJUSTE: " + (logD()[logD().length - 1] || [])[3]);
+
+  // rodar de novo não refaz nada; os reajustes da DAKOTA e da RAMARIM não tocam na DASS
+  const depois = JSON.stringify(das.v);
+  r = sb.aplicarReajusteDass();
+  ok(r.ok && r.total === 0 && r.resumo[0].jaRenovadas === 12 && JSON.stringify(das.v) === depois && logD().length === nLogD + 1,
+    "segunda execução: nada muda, nada no LOG (sem desconto em dobro)");
+  r = sb.aplicarReajuste();
+  ok(r.ok && JSON.stringify(das.v) === depois && dia((dk.v[2] || [])[3]) === "15/12/2026", "reajuste da DAKOTA (aplicarReajuste) não mexe na DASS");
+  r = sb.aplicarReajusteRamarim();
+  ok(r.ok && JSON.stringify(das.v) === depois && dia((ram.v[2] || [])[3]) === "18/12/2026" && !/PIS|COFINS/.test(String((ram.v[2] || [])[5])),
+    "reajuste da RAMARIM não mexe na DASS (e continua sem a observação PIS/COFINS)");
+
+  // trava contra desconto em dobro: o LOG diz que a aba já teve o mesmo % com outro início
+  delete planilha.abas["PREVIA REAJUSTE DASS"];
+  const das2 = novaAba("DASS CLIENTE", [
+    linhaPlan("M1", "a", "", d(2026, 1, 1), d(2026, 12, 31), "", "metros", 6, 1, 0.97, 0.97),
+    linhaPlan("M1", "a", "", d(2027, 1, 1), "", "", "metros", 6, 0.96, 0.93, 0.93)
+  ]);
+  const antes2 = JSON.stringify(das2.v);
+  planilha.abas.LOG.appendRow([new Date(), "SISTEMA", "REAJUSTE", "DASS CLIENTE | 1 linha(s) nova(s) a partir de 01/01/2027 (5%) · 1 vigência(s) encerrada(s) em 31/12/2026"]);
+  r = sb.revisarReajusteDass();
+  ok(r.ok, "LOG com outro % na mesma data: não recusa");
+  delete planilha.abas["PREVIA REAJUSTE DASS"];
+  planilha.abas.LOG.appendRow([new Date(), "SISTEMA", "REAJUSTE", "DASS CLIENTE | 1 linha(s) nova(s) a partir de 01/01/2027 (-3.65%) · 1 vigência(s) encerrada(s) em 31/12/2026"]);
+  r = sb.revisarReajusteDass();
+  ok(!r.ok && !planilha.abas["PREVIA REAJUSTE DASS"], "revisar também recusa (sem prévia)");
+  r = sb.aplicarReajusteDass();
+  ok(!r.ok && /DASS CLIENTE: nada foi alterado: pelo LOG, a aba já recebeu um reajuste de -3\.65% com início em 01\/01\/2027 e ainda tem 1 linha\(s\) começando nessa data \(linha 3\)/.test(r.erro) &&
+     /limpe o fim 31\/12\/2026/.test(r.erro) && JSON.stringify(das2.v) === antes2, "mesmo % com outro início e linhas dele na aba: recusa sem alterar: " + r.erro);
+  das2.v.splice(2, 1);
+  das2.v[1][4] = "";
+  r = sb.aplicarReajusteDass();
+  ok(r.ok && r.total === 1 && dia(das2.v[2][3]) === "18/12/2026" && das2.v[2][8] === 0.96 && das2.v[2][9] === 0.93 &&
+     das2.v[2][5] === "desc. de 3,65% PIS/COFINS", "reajuste anterior desfeito na aba: roda normalmente");
+  const das3 = novaAba("DASS CLIENTE", [
+    linhaPlan("M2", "b", "", d(2025, 1, 1), "", "", "metros", 6, 1, ""),
+    linhaPlan("M2", "b", "", d(2026, 12, 15), "", "", "metros", 6, 1.2, "")
+  ]);
+  r = sb.aplicarReajusteDass();
+  ok(r.ok && r.total === 1 && das3.v[3][8] === 1.16 && das3.v[3][9] === "" && das3.v[1][4] === "" && dia(das3.v[2][4]) === "17/12/2026",
+    "preço cadastrado à mão em 15/12/2026 (data da DAKOTA): não recusa; é o preço atual; BA vazio continua vazio");
+
+  // configuração inválida e execução concorrente
+  const cfg = o => sb._reajusteCliente(false, Object.assign({}, cfgD, o));
+  ok(!cfg({ percentual: 0 }).ok && !cfg({ percentual: "abc" }).ok && !cfg({ percentual: -100 }).ok && !cfg({ inicio: "2026-02-31" }).ok &&
+     !cfg({ inicio: "" }).ok, "recusa percentual e início inválidos");
+  ok(/não é aba de cliente/.test(cfg({ aba: "LOG" }).erro) && /não encontrada/.test(cfg({ aba: "NAOEXISTE CLIENTE" }).erro) &&
+     /deve começar com "PREVIA "/.test(cfg({ previa: "DASS CLIENTE" }).erro) && planilha.abas["DASS CLIENTE"] === das3 && das3.v.length === 4,
+    "recusa aba que não é de cliente, aba inexistente e prévia com nome de outra aba (seria apagada)");
+  sb.travado = true;
+  ok(!sb.aplicarReajusteDass().ok && !sb.revisarReajusteDass().ok, "outra execução em andamento: recusa");
+  sb.travado = false;
+  Object.keys(planilha.abas).forEach(n => { if (/ CLIENTE$/.test(n)) delete planilha.abas[n]; });
+});
+
 console.log(`\n${total - falhas}/${total} verificações OK`);
 process.exit(falhas ? 1 : 0);

@@ -2,7 +2,7 @@
 // TABELA DE PREÇOS MARFIM — Google Apps Script Backend
 // ============================================================
 
-const VERSAO = "1.11.0";
+const VERSAO = "1.12.0";
 const VERSAO_DATA = "18/12/2026";
 const SHEET_ID = SpreadsheetApp.getActiveSpreadsheet().getId();
 const SUFIXO_CLIENTE = " CLIENTE";
@@ -2559,6 +2559,104 @@ function _gravarPreviaReajusteBA(ss, linhas, nomeAba) {
   aba.getRange(1, 1, 1, cab.length).setFontWeight("bold");
   aba.setFrozenRows(1);
   if (linhas.length) aba.getRange(2, 10, linhas.length, 8).setNumberFormat("0.00");
+}
+
+// ============================================================
+// REAJUSTE DA DASS (12/2026) — só a aba DASS CLIENTE: desconto PIS/COFINS de
+// 3,65% em nova vigência. Separado dos reajustes da DAKOTA (REAJUSTE_* /
+// aplicarReajuste) e da RAMARIM: não usa a configuração deles nem muda o que
+// eles fazem. Mesma regra do reajuste em massa (_reajusteAba, reaproveitada sem
+// alteração): cada coluna de preço (C e I–L) × (1 + percentual/100) sobre o
+// próprio valor — coluna vazia fica vazia (nenhum preço é completado) —, o texto
+// obs acrescentado ao fim das Observacoes da linha nova e a linha atual encerrada
+// na véspera. Rodar no editor do Apps Script (sem token), fora do expediente:
+//   1) revisarReajusteDass() — só monta a aba "PREVIA REAJUSTE DASS" (preço atual
+//      → novo por coluna, avisos e o novo início). Nada muda na aba do cliente.
+//   2) aplicarReajusteDass() — grava.
+// Rodar de novo não duplica (variante que já tem linha no início não ganha outra).
+// Aba que, pelo LOG, já recebeu um reajuste com o mesmo % e OUTRO início, e ainda
+// tem linhas começando nessa data, é recusada sem alterar nada (desconto em dobro).
+// Outro cliente com a mesma necessidade: outro objeto de configuração e outro par
+// de funções chamando _reajusteCliente.
+// ============================================================
+const REAJUSTE_DASS = {
+  aba: "DASS CLIENTE",
+  percentual: -3.65,                 // % sobre o preço atual de cada coluna; negativo = redução
+  inicio: "2026-12-18",              // aaaa-mm-dd — DataInicio da linha nova
+  obs: "desc. de 3,65% PIS/COFINS",  // acrescentado às Observacoes da linha nova (" · ", sem repetir)
+  previa: "PREVIA REAJUSTE DASS",
+  funcao: "aplicarReajusteDass()"
+};
+
+function revisarReajusteDass() {
+  return _reajusteCliente(false, REAJUSTE_DASS);
+}
+
+function aplicarReajusteDass() {
+  return _reajusteCliente(true, REAJUSTE_DASS);
+}
+
+function _reajusteCliente(aplicar, cfg) {
+  const falha = erro => { Logger.log(erro); return { ok: false, erro }; };
+  const nomeAba = String(cfg.aba || "").trim();
+  const pct = Number(cfg.percentual), inicio = _dataDoForm(cfg.inicio);
+  if (!inicio || !isFinite(pct) || pct === 0 || pct <= -100) {
+    return falha(`Configuração inválida (${nomeAba}): confira o início (aaaa-mm-dd) e o percentual (diferente de zero).`);
+  }
+  if (!nomeAba.toUpperCase().endsWith(SUFIXO_CLIENTE.toUpperCase())) {
+    return falha(`Configuração inválida: "${nomeAba}" não é aba de cliente.`);
+  }
+  const nomePrevia = String(cfg.previa || ABA_PREVIA_REAJUSTE + " " + nomeAba.replace(/ CLIENTE$/i, "")).trim();
+  if (!/^PREVIA /i.test(nomePrevia)) { // a aba da prévia é apagada e regravada a cada revisão
+    return falha(`Configuração inválida: a aba da prévia ("${nomePrevia}") deve começar com "PREVIA ".`);
+  }
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const aba = ss.getSheetByName(nomeAba);
+  if (!aba) return falha(`Aba ${nomeAba} não encontrada.`);
+  const obs = String(cfg.obs == null ? "" : cfg.obs).trim();
+  const vespera = _diaAnterior(inicio);
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return falha("Outra execução do reajuste está em andamento.");
+  try {
+    const dobro = _reajusteEmDobro(aba, _reajustesAnterioresNoLog(ss, nomeAba, pct, inicio), pct, inicio);
+    if (dobro) return falha(`${nomeAba}: ${dobro}`);
+    let r;
+    try { r = _reajusteAba(aba, aplicar, pct, inicio, vespera, obs); }
+    catch (e) { return falha(`${nomeAba}: ${e.message} — rode de novo: o que já foi feito não se repete.`); }
+    const s = Object.assign(r.resumo, { inicio: _fmtDia(inicio, ""), fim: _fmtDia(vespera, "") });
+    if (aplicar && (s.novas || s.encerradas)) {
+      _log("SISTEMA", "REAJUSTE", `${s.aba} | ${s.novas} linha(s) nova(s) a partir de ${s.inicio} (${pct}%) · ` +
+        `${s.encerradas} vigência(s) encerrada(s) em ${s.fim}`);
+    }
+    const previa = r.previa.map(l => l.concat([l[8] === "renovar" ? s.inicio : ""]));
+    if (!aplicar) _gravarPreviaReajusteBA(ss, previa, nomePrevia);
+    Logger.log(`${aplicar ? "APLICAR REAJUSTE" : "PRÉVIA DO REAJUSTE (nada foi alterado na aba)"} — ${nomeAba} — ${pct}%` +
+      (obs ? ` — observação: "${obs}"` : ""));
+    Logger.log(`${s.novas} linha(s) nova(s) a partir de ${s.inicio} (fim das atuais em ${s.fim}) · ${s.jaRenovadas} já renovada(s) · ` +
+      `${s.semPreco} sem preço · ${s.naoRenovadas} não renovada(s) (custo legado na coluna N)`);
+    if (!aplicar) Logger.log(`Detalhes na aba "${nomePrevia}". Para aplicar: ${cfg.funcao || "a função aplicar… deste cliente"}`);
+    return { ok: true, aplicado: aplicar, percentual: pct, inicio: s.inicio, fim: s.fim, total: s.novas, resumo: [s], previa };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Trava contra desconto em dobro: linhas da aba (com referência) que começam no
+// início de um reajuste anterior com o mesmo % (anteriores: _reajustesAnterioresNoLog).
+// Devolve o texto do erro, ou "" se não houver.
+function _reajusteEmDobro(aba, anteriores, pct, inicio) {
+  if (!Object.keys(anteriores).length || aba.getLastRow() < 2) return "";
+  const linhas = [], datas = {};
+  aba.getRange(2, 1, aba.getLastRow() - 1, 4).getValues().forEach((row, i) => {
+    const n = row[0] ? _diaNum(row[3]) : 0;
+    if (n && anteriores[n]) { linhas.push(i + 2); datas[n] = anteriores[n]; }
+  });
+  if (!linhas.length) return "";
+  const lista = Object.keys(datas).sort().map(n => datas[n]);
+  return `nada foi alterado: pelo LOG, a aba já recebeu um reajuste de ${pct}% com início em ${lista.join(", ")} e ainda ` +
+    `tem ${linhas.length} linha(s) começando nessa data (linha ${linhas.slice(0, 5).join(", ")}${linhas.length > 5 ? "…" : ""}). ` +
+    `Rodar com início em ${_fmtDia(inicio, "")} daria o desconto em dobro. Para usar a data nova, desfaça aquele reajuste ` +
+    `nesta aba: apague essas linhas e limpe o fim ${lista.map(t => _fmtDia(_diaAnterior(t), "")).join(", ")} das linhas que ele encerrou.`;
 }
 
 // ============================================================
